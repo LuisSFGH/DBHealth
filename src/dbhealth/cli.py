@@ -1,5 +1,6 @@
 """The `dbhealth` command."""
 
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -16,7 +17,7 @@ from dbhealth.core.findings import exit_code
 from dbhealth.core.report import render_json, render_text
 from dbhealth.core.thresholds import load_thresholds
 from dbhealth.engines.postgres import bloat, indexes, queries, replication
-from dbhealth.engines.postgres.connection import UnsupportedServer, connect
+from dbhealth.engines.postgres.connection import ReadOnlyConnection, UnsupportedServer, connect
 from dbhealth.engines.postgres.runner import Check, run_checks
 
 COULD_NOT_RUN = 3
@@ -43,15 +44,25 @@ def _usage_errors_could_not_run():
 
 
 class Commands(click.Group):
-    """Wrong usage ends with 3; click's own 2 would read as CRITICAL."""
+    """Wrong usage and crashes end with 3.
+
+    click's own 2 would read as CRITICAL, and Python's 1 as WARNING.
+    """
 
     def make_context(self, *args, **kwargs):
         with _usage_errors_could_not_run():
             return super().make_context(*args, **kwargs)
 
     def invoke(self, ctx):
-        with _usage_errors_could_not_run():
-            return super().invoke(ctx)
+        try:
+            with _usage_errors_could_not_run():
+                return super().invoke(ctx)
+        except (click.ClickException, click.exceptions.Exit, click.Abort):
+            raise
+        except KeyboardInterrupt:
+            _stop("interrupted")
+        except Exception as error:
+            _stop(f"unexpected {type(error).__name__}: {error}")
 
 
 @click.group(cls=Commands)
@@ -112,9 +123,10 @@ def postgres(dsn: str, config: Path | None, exact: str | None, timeout: int,
     coverage: dict[str, str] = {}
     with _connect(dsn, timeout, connect_timeout, lock_timeout) as conn:
         try:
-            role = "standby" if conn.execute(
-                "select pg_is_in_recovery() as standby"
-            ).fetchone()["standby"] else "primary"
+            with conn.read_only_transaction():
+                role = "standby" if conn.execute(
+                    "select pg_is_in_recovery() as standby"
+                ).fetchone()["standby"] else "primary"
         except psycopg.Error:
             role = "unknown"
         context = {
@@ -131,12 +143,22 @@ def postgres(dsn: str, config: Path | None, exact: str | None, timeout: int,
     if connection_lost:
         _stop("the connection was lost during the checks")
     context["execution_duration_ms"] = round((monotonic() - start_time) * 1000)
-    click.echo(render_json(findings, context=context, coverage=coverage)
-               if as_json else render_text(findings, coverage))
+    _print_report(render_json(findings, context=context, coverage=coverage)
+                  if as_json else render_text(findings, coverage))
     sys.exit(exit_code(findings))
 
 
-def _connect(dsn: str, timeout: int, connect_timeout: int, lock_timeout: int) -> psycopg.Connection:
+def _print_report(report: str) -> None:
+    try:
+        click.echo(report)
+    except OSError as error:
+        # Python writes what is still buffered when it ends, and failing again
+        # there would replace the exit code with 120.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        _stop(f"cannot write the report: {error.strerror}")
+
+
+def _connect(dsn: str, timeout: int, connect_timeout: int, lock_timeout: int) -> ReadOnlyConnection:
     if dsn.startswith(("postgres://", "postgresql://")) and not _CLEAR_URL.fullmatch(dsn):
         _stop_malformed()
     try:

@@ -22,7 +22,7 @@ def run_slowly(admin):
 
 
 def check_as(dsn, **thresholds):
-    with connect(dsn) as conn:
+    with connect(dsn) as conn, conn.read_only_transaction():
         return check(conn, Thresholds(**thresholds), show_query_text=True)
 
 
@@ -112,7 +112,7 @@ def test_extension_in_another_schema(admin, run_slowly, monitor_dsn):
 
 def test_default_query_report_excludes_sql(run_slowly, monitor_dsn):
     run_slowly(SLEEP)
-    with connect(monitor_dsn) as conn:
+    with connect(monitor_dsn) as conn, conn.read_only_transaction():
         [finding] = check(conn, Thresholds(query_warning_ms=50, query_min_calls=3))
     assert "pg_sleep" not in finding.message
     assert "query" not in finding.values

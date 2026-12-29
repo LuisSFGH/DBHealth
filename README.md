@@ -20,7 +20,7 @@ DBHealth does not automatically perform maintenance or replace continuous monito
 - Primary and standby replication assessment, WAL backlog and detection of explicitly expected replicas that are not connected.
 - Configurable warning and critical thresholds; missing measurements are distinguished from healthy results.
 - Human-readable output and versioned JSON with execution context, severity and check coverage.
-- Read-only sessions, connection/statement/lock timeouts and query text excluded by default.
+- Read-only transactions, connection/statement/lock timeouts and query text excluded by default.
 - Dedicated monitoring account guidance, regression tests, GitHub Actions CI and dependency auditing.
 
 ## Compatibility
@@ -128,6 +128,8 @@ sslrootcert=/path/to/trusted-ca.pem
 ```
 
 For remote production connections, configure certificate verification using a trusted CA and matching server hostname. The CLI sets a trusted catalog search path rather than using application schemas; exact table names must be schema-qualified.
+
+Each check runs in its own read-only transaction, and its settings end with it. DBHealth can therefore connect through a pooler in session or transaction mode, but not in statement mode.
 
 Without `--dsn`, the usual `PGHOST`, `PGDATABASE`, `PGUSER` and similar
 variables apply.
@@ -246,7 +248,7 @@ counterparts.
 | 0 | Completed assessment without warning or critical findings |
 | 1 | At least one WARNING |
 | 2 | At least one CRITICAL |
-| 3 | The tool could not run, for example no connection or a wrong option |
+| 3 | The tool could not run or finish, for example no connection, a wrong option or a report that cannot be written |
 | 4 | Incomplete assessment without warning or critical findings |
 
 WARNING and CRITICAL take precedence over incomplete status. Text reports

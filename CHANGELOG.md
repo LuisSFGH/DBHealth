@@ -2,6 +2,14 @@
 
 Notable changes are documented here. Version 0.2.0 introduces intentional compatibility changes for automation consumers.
 
+## Unreleased
+
+### Fixed
+
+- Read-only mode, search path and timeouts now last for one transaction per check. Before, they stayed on the server connection and reached other applications behind a pooler in transaction mode, such as PgBouncer.
+- Bloat estimates count the alignment padding between columns. Tables with, for example, alternating boolean and bigint columns were reported as bloated right after loading.
+- Unexpected errors, interruptions and reports that cannot be written end with exit code 3. Before, they ended with 1, which reads as WARNING.
+
 ## 0.2.0 — 2026-12-29
 
 ### Added

@@ -39,7 +39,7 @@ and supplies material for The Data Alchemist.
 
 - Python 3.11+, `psycopg` 3, `pytest`. Command line built with `click`.
 - PostgreSQL 14 and later.
-- Each connection is a read-only session with a statement timeout (default 10 s)
+- Each check runs in a read-only transaction with a statement timeout (default 10 s)
   and a lock timeout (default 1 s).
 - The documented login is a member of `pg_monitor`, not a superuser. The bloat
   estimate also needs `pg_read_all_data` (see Table bloat).
