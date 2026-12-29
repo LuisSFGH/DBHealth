@@ -10,6 +10,8 @@ Notable changes are documented here. Version 0.2.0 introduces intentional compat
 
 ### Fixed
 
+- `--show-query-text` no longer shows values that follow a string ending in a backslash, a quoted name containing a quote, or a nested comment. Where the end of a value is unclear, the rest of the statement is hidden.
+- The slow query check says how to update a `pg_stat_statements` extension older than 1.9, which upgraded servers can still have, instead of failing on a missing column.
 - Read-only mode, search path and timeouts now last for one transaction per check. Before, they stayed on the server connection and reached other applications behind a pooler in transaction mode, such as PgBouncer.
 - Bloat estimates count the alignment padding between columns. Tables with, for example, alternating boolean and bigint columns were reported as bloated right after loading.
 - Unexpected errors, interruptions and reports that cannot be written end with exit code 3. Before, they ended with 1, which reads as WARNING.
