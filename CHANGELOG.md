@@ -6,6 +6,7 @@ Notable changes are documented here. Version 0.2.0 introduces intentional compat
 
 ### Added
 
+- New `slots` check for replication slots. It reports how much WAL each one holds back, using the `lag_*_mb` thresholds, and warns about slots that lost or are about to lose WAL. A slot that is not in use is listed as INFO below the thresholds. JSON reports now contain five checks.
 - Slow query findings say since when the calls were counted (`stats_since` in JSON) and give the command that resets the statistics of that one query, so that a query already fixed can be cleared.
 
 - The bloat check covers TOAST storage, where PostgreSQL keeps large values. The estimate needs no SELECT privilege and is a lower limit. `--exact` measures it too, as a second finding. Bloat findings say which part they describe (`storage` in JSON: `main` or `toast`).

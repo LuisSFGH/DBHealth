@@ -18,6 +18,7 @@ DBHealth does not automatically perform maintenance or replace continuous monito
 - Unused-index candidates based on observed scan counters, not automatic recommendations to drop indexes.
 - Statistics-based bloat estimates and optional fillfactor-adjusted measurements of a named table.
 - Primary and standby replication assessment, WAL backlog and detection of explicitly expected replicas that are not connected.
+- Replication slots that hold back WAL, including slots whose replica or subscriber is gone.
 - Configurable warning and critical thresholds; missing measurements are distinguished from healthy results.
 - Human-readable output and versioned JSON with execution context, severity and check coverage.
 - Read-only transactions, connection/statement/lock timeouts and query text excluded by default.
@@ -42,6 +43,7 @@ Python 3.11 or later is required; CI tests Python 3.11, 3.12 and 3.13 against Po
 | `indexes`: unused index candidates | never (INFO candidates only) | never |
 | `bloat`: estimated excess space in a table | over 30% and 100 MB | over 60% and 1 GB |
 | `replication`: primary recent replay latency or WAL backlog; standby local backlog | primary: over 30 s recent replay latency or 100 MB backlog; standby: over 100 MB local backlog | primary: over 300 s recent replay latency or 1 GB backlog; standby: over 1 GB local backlog |
+| `slots`: WAL held back by a replication slot | over 100 MB, or the slot lost or is about to lose WAL | over 1 GB |
 
 ```
 $ dbhealth check postgres --dsn service=lab
@@ -51,7 +53,9 @@ WARNING   bloat        public.orders: ~51% estimated, 142.0 MB
           Check that autovacuum keeps up with this table. VACUUM FULL or pg_repack gives the space back; VACUUM FULL blocks the table while it runs.
 WARNING   replication  replica1 (streaming): 9.2 s recent replay latency and 182.4 MB WAL backlog/latency
           Look on the replica for paused replay, long queries that hold replay back, and slow disk or network.
-Checks completed: 4/4.
+WARNING   slots        slot old_replica (physical) is not in use and holds back 640.0 MB of WAL
+          Reconnect its consumer, because the WAL it holds can fill the disk. If the consumer is gone for good, drop the slot: SELECT pg_drop_replication_slot('old_replica'); A consumer that returns after that must be rebuilt.
+Checks completed: 5/5.
 ```
 
 A check that cannot run is listed as `SKIPPED` with the reason, and the others
@@ -177,11 +181,12 @@ The following is an illustrative version 2 report, not live monitoring data. The
     "queries": "completed",
     "indexes": "completed",
     "bloat": "completed",
-    "replication": "completed"
+    "replication": "completed",
+    "slots": "completed"
   },
   "summary": {
-    "checks_total": 4,
-    "checks_completed": 4,
+    "checks_total": 5,
+    "checks_completed": 5,
     "checks_partial": 0,
     "checks_skipped": 0,
     "critical": 0,
@@ -286,6 +291,10 @@ Version 1 consumers must update their schema expectations.
 - On a standby, the local receive/replay gap does not prove the upstream server
   is caught up. Last replay age is context, not a measurement of current lag.
   Missing upstream connectivity or unknown local backlog is incomplete.
+- The `slots` check uses the `lag_warning_mb` and `lag_critical_mb` thresholds. It
+  works with any login. Dropping a slot cannot be undone: a replica or subscriber
+  that still needs it must be rebuilt. DBHealth never drops one. On PostgreSQL 17
+  and later, copies of failover slots on a standby are not called unused.
 - Query text is excluded from reports and not requested from pg_stat_statements
   by default. `--show-query-text` uses best-effort scrubbing, not a security
   guarantee; SQL identifiers, values and comments may still contain sensitive
@@ -315,7 +324,7 @@ The programs are found with `pg_config --bindir`; set `PG_BINDIR` to use others.
 
 The following are directions for future development, not features available in the current release or committed delivery dates.
 
-- Expand PostgreSQL checks for blocking sessions, long-running transactions, transaction ID wraparound, vacuum effectiveness and replication slot retention.
+- Expand PostgreSQL checks for blocking sessions, long-running transactions, transaction ID wraparound and vacuum effectiveness.
 - Validate additional supported PostgreSQL versions in CI.
 - Add historical index observations, multi-server assessments and optional reporting integrations.
 - Add database-specific engines for Oracle, MySQL and SQL Server while retaining shared finding and report models.

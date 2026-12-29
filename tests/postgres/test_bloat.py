@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from dbhealth.core.findings import Severity
@@ -261,7 +263,11 @@ def test_large_toast_that_was_never_vacuumed_is_not_called_healthy(admin, primar
     create_toasted(admin, "small", rows=10)
     admin.execute("analyze documents")
     admin.execute("analyze small")
-    admin.execute("select pg_stat_force_next_flush()")
-    [found] = check_as(primary_dsn)
+    deadline = time.monotonic() + 10
+    while not (found := check_as(primary_dsn)):  # the counters arrive a little later
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+        admin.execute("select 1")  # PostgreSQL 14 sends them with a later statement
+    [found] = found
     assert found.severity == SKIPPED and found.values["tables"] == 1
     assert "TOAST" in found.message and "VACUUM" in found.next_step

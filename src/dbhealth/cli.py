@@ -16,7 +16,7 @@ import psycopg
 from dbhealth.core.findings import exit_code
 from dbhealth.core.report import render_json, render_text
 from dbhealth.core.thresholds import load_thresholds
-from dbhealth.engines.postgres import bloat, indexes, queries, replication
+from dbhealth.engines.postgres import bloat, indexes, queries, replication, slots
 from dbhealth.engines.postgres.connection import ReadOnlyConnection, UnsupportedServer, connect
 from dbhealth.engines.postgres.runner import Check, run_checks
 
@@ -27,6 +27,7 @@ CHECKS: dict[str, Check] = {
     "indexes": indexes.check,
     "bloat": bloat.check,
     "replication": replication.check,
+    "slots": slots.check,
 }
 
 # A password with an unescaped @ / ? or # shifts the parts of a URL, and the
@@ -101,7 +102,7 @@ def check() -> None:
 def postgres(dsn: str, config: Path | None, exact: str | None, timeout: int,
              connect_timeout: int, lock_timeout: int, show_query_text: bool,
              expected_replicas: tuple[str, ...], as_json: bool) -> None:
-    """Slow queries, unused indexes, table bloat and replication lag."""
+    """Slow queries, unused indexes, table bloat, replication lag and replication slots."""
     try:
         thresholds = load_thresholds(config)
     except OSError as error:

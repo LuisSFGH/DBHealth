@@ -166,7 +166,8 @@ def test_incomplete_exit_and_context(bare_dsn):
     assert report["checks"]["queries"] == "skipped"
     assert report["context"]["engine"] == "postgres"
     assert report["context"]["server_role"] == "primary"
-    assert report["summary"]["checks_total"] == 4
+    assert report["summary"]["checks_total"] == 5
+    assert report["checks"]["slots"] == "completed"
 
 
 @pytest.mark.parametrize("error", [RuntimeError("boom"), OSError(28, "No space left on device"),
