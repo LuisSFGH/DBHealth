@@ -1,0 +1,136 @@
+import pytest
+
+from dbhealth.core.findings import Severity
+from dbhealth.core.thresholds import Thresholds
+from dbhealth.core.units import MB
+from dbhealth.engines.postgres.bloat import check, check_exact, severity_for
+from dbhealth.engines.postgres.connection import connect
+from dbhealth.engines.postgres.runner import CheckSkipped
+
+CRITICAL, WARNING, INFO = Severity.CRITICAL, Severity.WARNING, Severity.INFO
+SMALL = Thresholds(bloat_warning_mb=1, bloat_critical_mb=1)
+
+
+def create(admin, table, rows=20_000, options=""):
+    admin.execute(f"create table {table} (id int, note text)"
+                  f" with (autovacuum_enabled = off{options})")
+    admin.execute(f"insert into {table} select i, repeat('x', 200)"
+                  f" from generate_series(1, {rows}) i")
+
+
+def create_bloated(admin, table, rows=20_000):
+    create(admin, table, rows)
+    admin.execute(f"delete from {table} where id % 2 = 0")
+    admin.execute(f"vacuum analyze {table}")
+
+
+def check_as(dsn, thresholds=SMALL):
+    with connect(dsn) as conn:
+        return check(conn, thresholds)
+
+
+@pytest.mark.parametrize("pct,mb,expected", [
+    (31, 101, WARNING), (31, 99, None), (30, 500, None), (61, 1025, CRITICAL), (61, 500, WARNING)])
+def test_severity(pct, mb, expected):
+    assert severity_for(pct, mb * MB, Thresholds()) == expected
+
+
+def test_estimate_finds_bloat(admin, schema, primary_dsn):
+    create_bloated(admin, "orders", rows=200_000)
+    create(admin, "clean")
+    admin.execute("analyze clean")
+    found = check_as(primary_dsn)
+    assert [x.object for x in found] == [f"{schema}.orders"]
+    assert (found[0].engine, found[0].check) == ("postgres", "bloat")
+    assert 45 <= found[0].values["bloat_pct"] <= 55
+    assert "estimated" in found[0].message
+
+
+def test_reserved_space_is_not_bloat(admin, primary_dsn):
+    create(admin, "orders", options=", fillfactor = 50")
+    admin.execute("analyze orders")
+    assert check_as(primary_dsn) == []
+
+
+def test_bloat_in_a_parent_table_is_found(admin, schema, primary_dsn):
+    create_bloated(admin, "orders")
+    admin.execute("create table archive () inherits (orders)")
+    admin.execute("insert into archive select * from orders limit 10")
+    admin.execute("analyze orders")
+    admin.execute("analyze archive")
+    assert [x.object for x in check_as(primary_dsn)] == [f"{schema}.orders"]
+
+
+def test_skipped_without_read_access(admin, monitor_dsn):
+    create_bloated(admin, "orders")
+    with pytest.raises(CheckSkipped) as exc:
+        check_as(monitor_dsn)
+    assert "pg_read_all_data" in exc.value.next_step
+
+
+def test_unreadable_tables_are_counted(admin, schema, monitor_dsn):
+    create_bloated(admin, "orders")
+    create_bloated(admin, "secret")
+    admin.execute("grant select on orders to monitor")
+    bloated, hidden = check_as(monitor_dsn)
+    assert bloated.object == f"{schema}.orders"
+    assert hidden.severity == INFO and hidden.values["tables"] == 1
+    assert "pg_read_all_data" in hidden.next_step
+
+
+def test_never_analyzed_tables_are_one_info(admin, primary_dsn, monitor_dsn):
+    create(admin, "first")
+    create(admin, "second")
+    for dsn in (primary_dsn, monitor_dsn):
+        [found] = check_as(dsn)
+        assert found.severity == INFO and found.values["tables"] == 2
+        assert "ANALYZE" in found.next_step
+
+
+def test_old_statistics_of_a_truncated_table_are_not_used(admin, primary_dsn):
+    create_bloated(admin, "orders")
+    admin.execute("truncate orders")
+    admin.execute("insert into orders select i, 'x' from generate_series(1, 20000) i")
+    [found] = check_as(primary_dsn)
+    assert found.severity == INFO and found.values["tables"] == 1
+
+
+def test_database_with_nothing_to_report(admin, primary_dsn):
+    assert check_as(primary_dsn) == []
+    admin.execute("create table empty (i int)")
+    admin.execute("vacuum analyze empty")
+    assert check_as(primary_dsn) == []
+
+
+def exact_as(dsn, table, thresholds=SMALL):
+    with connect(dsn) as conn:
+        return check_exact(conn, thresholds, table)
+
+
+def test_exact_with_monitor_role_and_quoted_name(admin, schema, monitor_dsn):
+    create_bloated(admin, '"Order Items"')
+    name = f'{schema}."Order Items"'
+    [found] = exact_as(monitor_dsn, name)
+    assert (found.object, found.severity) == (name, WARNING)
+    assert 45 <= found.values["bloat_pct"] <= 55
+    assert "measured" in found.message
+
+
+def test_exact_reports_a_clean_table_too(admin, schema, monitor_dsn):
+    create(admin, "clean")
+    [found] = exact_as(monitor_dsn, f"{schema}.clean")
+    assert found.severity == INFO and found.values["bloat_pct"] < 5
+
+
+@pytest.mark.parametrize("name", ["nope", "nope.nope", "a b", '"open', "a.b.c.d", "", "work.parts"])
+def test_exact_unknown_table_is_skipped(admin, monitor_dsn, name):
+    admin.execute("create table parts (i int) partition by range (i)")
+    with pytest.raises(CheckSkipped) as exc:
+        exact_as(monitor_dsn, name)
+    assert "table" in exc.value.reason and name in exc.value.reason
+
+
+def test_exact_skipped_without_extension(bare_dsn):
+    with pytest.raises(CheckSkipped) as exc:
+        exact_as(bare_dsn, "public.orders")
+    assert exc.value.reason == "pgstattuple not installed"
