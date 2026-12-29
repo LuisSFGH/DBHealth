@@ -1,3 +1,7 @@
+import re
+from datetime import datetime, timezone
+
+import psycopg
 import pytest
 
 from dbhealth.core.findings import Severity
@@ -126,3 +130,44 @@ def test_limit_prefers_critical_over_total_runtime(run_slowly, monitor_dsn):
     [finding] = check_as(monitor_dsn, query_warning_ms=20, query_critical_ms=100,
                          query_min_calls=3, query_limit=1)
     assert finding.severity == Severity.CRITICAL
+
+
+def test_says_since_when_the_calls_were_counted(run_slowly, monitor_dsn):
+    before = datetime.now(timezone.utc)
+    run_slowly("select pg_stat_statements_reset()")
+    run_slowly(SLEEP)
+    [found] = check_as(monitor_dsn, query_warning_ms=50, query_min_calls=3)
+    since = datetime.fromisoformat(found.values["stats_since"])
+    assert before <= since <= datetime.now(timezone.utc)
+    assert since.utcoffset().total_seconds() == 0
+    assert f"over 3 calls since {since:%Y-%m-%d}" in found.message
+
+
+def test_the_suggested_reset_clears_only_that_query(admin, run_slowly, monitor_dsn):
+    """A query that was fixed must not be reported for ever."""
+    admin.execute('create schema "Ext"')
+    admin.execute('grant usage on schema "Ext" to monitor')
+    admin.execute('alter extension pg_stat_statements set schema "Ext"')
+    try:
+        for statement in (SLEEP, "select pg_sleep(0.08), 'other'"):
+            for _ in range(3):
+                admin.execute(statement)
+        other, fixed = check_as(monitor_dsn, query_warning_ms=50, query_min_calls=3)
+        [command] = re.findall(r"SELECT .*;", fixed.next_step)
+        admin.execute(command)
+        left = check_as(monitor_dsn, query_warning_ms=50, query_min_calls=3)
+        assert [x.object for x in left] == [other.object]
+    finally:
+        admin.execute("alter extension pg_stat_statements set schema public")
+        admin.execute('drop schema "Ext"')
+
+
+def test_no_reset_is_suggested_when_the_query_id_is_hidden(run_slowly, primary_dsn, monitor_dsn):
+    run_slowly(SLEEP)
+    with psycopg.connect(primary_dsn, autocommit=True) as conn:
+        conn.execute("revoke pg_monitor from monitor")
+        try:
+            [found] = check_as(monitor_dsn, query_warning_ms=50, query_min_calls=3)
+        finally:
+            conn.execute("grant pg_monitor to monitor")
+    assert found.object == "" and "reset" not in found.next_step

@@ -45,8 +45,8 @@ Python 3.11 or later is required; CI tests Python 3.11, 3.12 and 3.13 against Po
 
 ```
 $ dbhealth check postgres --dsn service=lab
-WARNING   queries      mean 659 ms over 10 calls: query 345678901
-          Look at its plan with EXPLAIN and typical values. EXPLAIN ANALYZE shows real times, but runs the statement.
+WARNING   queries      mean 659 ms over 10 calls since 2026-10-01: query 345678901
+          Look at its plan with EXPLAIN and typical values. EXPLAIN ANALYZE shows real times, but runs the statement. If it is already fixed, a superuser can erase its statistics so that it is judged afresh: SELECT public.pg_stat_statements_reset(0, 16384, 345678901);
 WARNING   bloat        public.orders: ~51% estimated, 142.0 MB
           Check that autovacuum keeps up with this table. VACUUM FULL or pg_repack gives the space back; VACUUM FULL blocks the table while it runs.
 WARNING   replication  replica1 (streaming): 9.2 s recent replay latency and 182.4 MB WAL backlog/latency
@@ -193,13 +193,14 @@ The following is an illustrative version 2 report, not live monitoring data. The
       "check": "queries",
       "severity": "WARNING",
       "object": "345678901",
-      "message": "mean 659 ms over 10 calls: query 345678901",
+      "message": "mean 659 ms over 10 calls since 2026-10-01: query 345678901",
       "values": {
         "mean_ms": 659,
         "total_ms": 6590,
-        "calls": 10
+        "calls": 10,
+        "stats_since": "2026-10-01T06:00:00+00:00"
       },
-      "next_step": "Look at its plan with EXPLAIN and typical values. EXPLAIN ANALYZE shows real times, but runs the statement."
+      "next_step": "Look at its plan with EXPLAIN and typical values. EXPLAIN ANALYZE shows real times, but runs the statement. If it is already fixed, a superuser can erase its statistics so that it is judged afresh: SELECT public.pg_stat_statements_reset(0, 16384, 345678901);"
     },
     {
       "engine": "postgres",
@@ -258,6 +259,11 @@ Version 1 consumers must update their schema expectations.
 
 ## Good to know
 
+- Slow query times are averages over every call since the statistics were last
+  reset, and `pg_stat_statements` does not record when a query last ran. A query
+  you have already fixed or removed is therefore reported until its statistics
+  are reset. Each finding gives the date and the command that erases the history
+  of that one query. DBHealth never runs it.
 - Index statistics are snapshots, not proof of an index's age or uselessness.
   The database-wide reset time does not reveal when an individual counter was
   reset or when an index was created. Candidates are INFO until independent

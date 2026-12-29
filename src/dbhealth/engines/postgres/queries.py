@@ -1,6 +1,7 @@
 """Slow queries, from pg_stat_statements."""
 
 import re
+from datetime import timezone
 
 import psycopg
 from psycopg import sql
@@ -17,9 +18,16 @@ from pg_extension e join pg_namespace n on n.oid = e.extnamespace
 where e.extname = 'pg_stat_statements'
 """
 
+# Times are totals since the last reset, and the view does not say when a query
+# last ran, so one that was fixed long ago is still listed. The reset command
+# names one query in one database, for all users (0).
 SLOW_QUERIES = sql.SQL("""
 select queryid::text as queryid, {query_text} as query, calls,
-       mean_exec_time as mean_ms, total_exec_time as total_ms
+       mean_exec_time as mean_ms, total_exec_time as total_ms,
+       (select stats_reset from {info}) as stats_reset,
+       case when queryid is not null then
+         format('SELECT %%I.pg_stat_statements_reset(0, %%s, %%s);', {schema}, dbid, queryid)
+       end as reset_command
 from {statements}
 where dbid = (select oid from pg_database where datname = current_database())
   and calls >= %(min_calls)s
@@ -59,6 +67,8 @@ def check(conn: psycopg.Connection, thresholds: Thresholds, *,
         )
     statement = SLOW_QUERIES.format(
         statements=sql.Identifier(extension["schema"], "pg_stat_statements"),
+        info=sql.Identifier(extension["schema"], "pg_stat_statements_info"),
+        schema=sql.Literal(extension["schema"]),
         query_text=sql.SQL("query" if show_query_text else "NULL::text"),
     )
     try:
@@ -80,11 +90,22 @@ def evaluate(row: dict, thresholds: Thresholds, *, show_query_text: bool = False
     identity = f"query {row['queryid'] or '(ID unavailable)'}"
     if query:
         identity += f": {query}"
+    since = row["stats_reset"].astimezone(timezone.utc)
     values = {
         "mean_ms": round(row["mean_ms"], 1),
         "total_ms": round(row["total_ms"], 1),
         "calls": row["calls"],
+        "stats_since": since.isoformat(),
     }
+    next_step = (
+        "Look at its plan with EXPLAIN and typical values. "
+        "EXPLAIN ANALYZE shows real times, but runs the statement."
+    )
+    if row["reset_command"]:
+        next_step += (
+            " If it is already fixed, a superuser can erase its statistics so that it is "
+            f"judged afresh: {row['reset_command']}"
+        )
     if show_query_text:
         values["query"] = query
     return Finding(
@@ -92,12 +113,9 @@ def evaluate(row: dict, thresholds: Thresholds, *, show_query_text: bool = False
         check="queries",
         severity=Severity.CRITICAL if critical else Severity.WARNING,
         object=row["queryid"] or "",
-        message=f"mean {row['mean_ms']:,.0f} ms over {row['calls']:,} calls: {identity}",
+        message=f"mean {row['mean_ms']:,.0f} ms over {row['calls']:,} calls since {since:%Y-%m-%d}: {identity}",
         values=values,
-        next_step=(
-            "Look at its plan with EXPLAIN and typical values. "
-            "EXPLAIN ANALYZE shows real times, but runs the statement."
-        ),
+        next_step=next_step,
     )
 
 

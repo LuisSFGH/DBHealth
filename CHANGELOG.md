@@ -4,6 +4,10 @@ Notable changes are documented here. Version 0.2.0 introduces intentional compat
 
 ## Unreleased
 
+### Added
+
+- Slow query findings say since when the calls were counted (`stats_since` in JSON) and give the command that resets the statistics of that one query, so that a query already fixed can be cleared.
+
 ### Fixed
 
 - Read-only mode, search path and timeouts now last for one transaction per check. Before, they stayed on the server connection and reached other applications behind a pooler in transaction mode, such as PgBouncer.
