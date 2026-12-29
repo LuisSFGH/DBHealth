@@ -213,3 +213,19 @@ def test_skipped_when_the_extension_was_not_updated(bare_dsn):
         [command] = re.findall(r"ALTER EXTENSION \w+ UPDATE", exc.value.next_step)
         conn.execute(command)
         check_as(dsn)
+
+
+def test_unreadable_text_in_another_database_does_not_stop_the_check(
+    run_slowly, bare_dsn, monitor_dsn
+):
+    """The extension keeps the statements of all databases together."""
+    with psycopg.connect(bare_dsn, autocommit=True) as conn:
+        conn.execute("create database other_encoding encoding 'SQL_ASCII' locale 'C'"
+                     " template template0")
+    other = make_conninfo(bare_dsn, dbname="other_encoding")
+    with psycopg.connect(other, autocommit=True) as conn:
+        conn.execute(b'select 1 as "caf\xe9"')
+    run_slowly(SLEEP)
+    with connect(monitor_dsn) as conn, conn.read_only_transaction():
+        [found] = check(conn, Thresholds(query_warning_ms=50, query_min_calls=3))
+    assert found.values["calls"] == 3

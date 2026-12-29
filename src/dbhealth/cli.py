@@ -14,7 +14,7 @@ import click
 import psycopg
 
 from dbhealth.core.findings import exit_code
-from dbhealth.core.report import render_json, render_text
+from dbhealth.core.report import EXCLUDED, render_json, render_text
 from dbhealth.core.thresholds import load_thresholds
 from dbhealth.engines.postgres import bloat, indexes, queries, replication, slots
 from dbhealth.engines.postgres.connection import ReadOnlyConnection, UnsupportedServer, connect
@@ -98,11 +98,23 @@ def check() -> None:
               help="Include best-effort scrubbed SQL text; may reveal sensitive information.")
 @click.option("--expected-replica", "expected_replicas", multiple=True,
               help="Expected application_name on a primary; repeat for each replica.")
+@click.option("--skip", multiple=True, type=click.Choice(list(CHECKS)), metavar="CHECK",
+              help=f"Leave out a check ({', '.join(CHECKS)}) without making the "
+              "report incomplete; repeat for more.")
 @click.option("--json", "as_json", is_flag=True, help="Print JSON instead of text.")
 def postgres(dsn: str, config: Path | None, exact: str | None, timeout: int,
              connect_timeout: int, lock_timeout: int, show_query_text: bool,
-             expected_replicas: tuple[str, ...], as_json: bool) -> None:
+             expected_replicas: tuple[str, ...], skip: tuple[str, ...], as_json: bool) -> None:
     """Slow queries, unused indexes, table bloat, replication lag and replication slots."""
+    for name, option, given in [
+        ("bloat", "--exact", exact is not None),
+        ("queries", "--show-query-text", show_query_text),
+        ("replication", "--expected-replica", bool(expected_replicas)),
+    ]:
+        if name in skip and given:
+            raise click.UsageError(f"{option} needs the check that --skip {name} leaves out")
+    if set(skip) == set(CHECKS):
+        raise click.UsageError("--skip leaves out every check")
     try:
         thresholds = load_thresholds(config)
     except OSError as error:
@@ -119,9 +131,11 @@ def postgres(dsn: str, config: Path | None, exact: str | None, timeout: int,
     if exact is not None:
         checks["bloat"] = partial(bloat.check_exact, table=exact)
 
+    checks = {name: check for name, check in checks.items() if name not in skip}
+
     started = datetime.now(timezone.utc)
     start_time = monotonic()
-    coverage: dict[str, str] = {}
+    coverage = {name: EXCLUDED for name in CHECKS if name in skip}
     with _connect(dsn, timeout, connect_timeout, lock_timeout) as conn:
         try:
             with conn.read_only_transaction():

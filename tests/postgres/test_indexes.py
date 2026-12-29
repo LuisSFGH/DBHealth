@@ -1,3 +1,4 @@
+import threading
 import time
 
 import psycopg
@@ -90,3 +91,52 @@ def test_skipped_when_scans_are_not_counted(primary_dsn):
     with pytest.raises(CheckSkipped) as exc:
         check_as(f"{primary_dsn} options='-c track_counts=off'")
     assert "track_counts" in exc.value.reason
+
+
+@pytest.fixture
+def two_indexes(admin, schema):
+    admin.execute("create table orders (a int, b int)")
+    admin.execute("insert into orders select i, i from generate_series(1, 20000) i")
+    admin.execute("create index locked_idx on orders (a)")
+    admin.execute("create index free_idx on orders (b)")
+    return {f"{schema}.locked_idx", f"{schema}.free_idx"}
+
+
+def assert_both_found(dsn, names):
+    found = check_as(dsn, index_min_mb=0.1)
+    assert {x.object for x in found} == names
+    assert all(x.values["size_bytes"] > 100_000 for x in found)
+
+
+def test_a_locked_index_does_not_hide_the_others(two_indexes, schema, primary_dsn, monitor_dsn):
+    with psycopg.connect(primary_dsn) as other:
+        other.execute(f"drop index {schema}.locked_idx")
+        try:
+            assert_both_found(monitor_dsn, two_indexes)
+        finally:
+            other.rollback()
+
+
+def test_a_lock_still_waited_for_does_not_hide_the_others(
+    two_indexes, admin, schema, primary_dsn, monitor_dsn
+):
+    """A session that queues for the lock makes everyone after it wait too."""
+
+    def reindex():
+        with psycopg.connect(primary_dsn) as other:
+            other.execute(f"reindex index {schema}.locked_idx")
+            other.rollback()
+
+    waiting = threading.Thread(target=reindex, daemon=True)
+    with psycopg.connect(primary_dsn) as reader:
+        reader.execute(f"select from {schema}.orders where a = 1")
+        waiting.start()
+        try:
+            deadline = time.monotonic() + 10
+            while not admin.execute("select 1 from pg_locks where not granted").fetchone():
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
+            assert_both_found(monitor_dsn, two_indexes)
+        finally:
+            reader.rollback()
+            waiting.join(timeout=10)

@@ -6,13 +6,15 @@ Notable changes are documented here. Version 0.2.0 introduces intentional compat
 
 ### Added
 
+- `--skip CHECK` leaves out a check without making the assessment incomplete, for example `--skip bloat` for a login that has only `pg_monitor`. JSON reports list it as `excluded` and count it in `checks_excluded`, not in `checks_total`.
 - New `slots` check for replication slots. It reports how much WAL each one holds back, using the `lag_*_mb` thresholds, and warns about slots that lost or are about to lose WAL. A slot that is not in use is listed as INFO below the thresholds. JSON reports now contain five checks.
 - Slow query findings say since when the calls were counted (`stats_since` in JSON) and give the command that resets the statistics of that one query, so that a query already fixed can be cleared.
-
 - The bloat check covers TOAST storage, where PostgreSQL keeps large values. The estimate needs no SELECT privilege and is a lower limit. `--exact` measures it too, as a second finding. Bloat findings say which part they describe (`storage` in JSON: `main` or `toast`).
 
 ### Fixed
 
+- A statement with invalid characters in any database of the server no longer stops the slow query check, unless `--show-query-text` is used. Query texts are now not read at all by default.
+- One index locked by another session no longer hides the results for all other indexes. Its size then comes from the last VACUUM or ANALYZE. Checks that do stop at a lock say so and name `--lock-timeout`.
 - Tables with very large rows are no longer reported as bloated because a page has no room for one more row, both in the estimate and with `--exact`.
 - `--show-query-text` no longer shows values that follow a string ending in a backslash, a quoted name containing a quote, or a nested comment. Where the end of a value is unclear, the rest of the statement is hidden.
 - The slow query check says how to update a `pg_stat_statements` extension older than 1.9, which upgraded servers can still have, instead of failing on a missing column.

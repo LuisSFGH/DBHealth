@@ -41,6 +41,13 @@ def run_checks(
             findings.append(
                 _skipped(name, _one_line(error), "Allow more time with --timeout SECONDS.")
             )
+        except psycopg.errors.LockNotAvailable as error:
+            status = "skipped"
+            findings.append(_skipped(
+                name, _one_line(error),
+                "Another session holds a lock. Run the check again later, or wait longer "
+                "with --lock-timeout SECONDS.",
+            ))
         except psycopg.Error as error:
             status = "skipped"
             findings.append(_skipped(name, _one_line(error), ""))

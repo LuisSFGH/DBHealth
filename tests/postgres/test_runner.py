@@ -1,3 +1,5 @@
+import psycopg
+
 from dbhealth.core.findings import Finding, Severity
 from dbhealth.core.thresholds import Thresholds
 from dbhealth.engines.postgres.connection import connect
@@ -45,3 +47,17 @@ def test_coverage_includes_successful_checks_without_findings(primary_dsn):
         }, coverage=coverage)
     assert coverage == {"empty": "completed", "missing": "skipped"}
     assert result[0].severity == Severity.SKIPPED
+
+
+def test_a_lock_held_by_another_session_is_explained(admin, schema, primary_dsn):
+    admin.execute("create table busy (i int)")
+
+    def wait(conn, thresholds):
+        conn.execute(f"lock table {schema}.busy in access share mode")
+
+    with psycopg.connect(primary_dsn) as other:
+        other.execute(f"lock table {schema}.busy")
+        with connect(primary_dsn) as c:
+            [x] = run_checks(c, Thresholds(), {"wait": wait})
+    assert x.severity == Severity.SKIPPED and "lock" in x.message
+    assert "--lock-timeout" in x.next_step
