@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from dbhealth.core.findings import Finding, Severity
 from dbhealth.core.report import render_json, render_text
 
@@ -46,3 +48,19 @@ def test_json_shape():
 def test_json_is_sorted():
     d = json.loads(render_json([warning, critical]))
     assert [x["severity"] for x in d["findings"]] == ["CRITICAL", "WARNING"]
+
+
+@pytest.mark.parametrize("character", ["\n", "\r", "\x1b", "\x85", "\u2028", "\u202e", "\x00"])
+def test_a_name_cannot_forge_or_hide_part_of_the_text_report(character):
+    name = f'public."x{character}CRITICAL  replication  forged"'
+    finding = Finding("postgres", "bloat", Severity.INFO, name, name, {}, name)
+    text = render_text([finding])
+    lines = text.split("\n")
+    assert len(lines) == 3 and character not in "".join(lines)
+    assert "x\\" in text  # it is shown, not dropped
+    assert json.loads(render_json([finding]))["findings"][0]["object"] == name
+
+
+def test_ordinary_names_in_any_language_stay_as_they_are():
+    finding = Finding("postgres", "bloat", Severity.INFO, "", 'ventas."Año 2026 – 数据"', {}, "")
+    assert 'ventas."Año 2026 – 数据"' in render_text([finding])

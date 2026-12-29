@@ -45,6 +45,7 @@ with stats as materialized (
 )
 select format('%I.%I', t.nspname, t.relname) as name, t.reltuples, t.relpages,
        has_table_privilege(t.oid, 'select') as readable,
+       row_security_active(t.oid) as row_security,
        coalesce(c.all_known, false) and has_table_privilege(t.oid, 'select') as has_statistics,
        current_setting('block_size')::int as block_size,
        t.relpages::bigint * current_setting('block_size')::int as size_bytes,
@@ -103,6 +104,10 @@ from {pgstattuple}(%(oid)s::oid::regclass)
 GRANT_STEP = (
     "Grant SELECT only on the tables you want to estimate, or measure one table "
     "with --exact SCHEMA.TABLE. pg_read_all_data is broader and can read every table."
+)
+PROTECTED_STEP = (
+    "Measure one table with --exact SCHEMA.TABLE. A login with BYPASSRLS can see the "
+    "statistics, but also every row it has SELECT on."
 )
 REDUCE_STEP = (
     "Check that autovacuum keeps up with this table. VACUUM FULL or pg_repack gives the "
@@ -212,10 +217,16 @@ def evaluate(rows: list[dict], thresholds: Thresholds) -> list[Finding]:
     known = [row for row in rows if row["has_statistics"] and row["reltuples"] >= 0]
     unknown = [row for row in rows if not (row["has_statistics"] and row["reltuples"] >= 0)]
     unreadable = [row for row in unknown if row["reltuples"] > 0 and not row["readable"]]
+    # pg_stats leaves out tables whose rows are filtered for this login.
+    protected = [
+        row for row in unknown
+        if row["reltuples"] > 0 and row["readable"] and row["row_security"]
+    ]
     # An empty table has no statistics even after ANALYZE.
     not_analyzed = [
         row for row in unknown
-        if row["reltuples"] < 0 or (row["readable"] and row["reltuples"] > 0)
+        if row["reltuples"] < 0
+        or (row["readable"] and row["reltuples"] > 0 and not row["row_security"])
     ]
     if unreadable and not known:
         raise CheckSkipped("this login cannot see the statistics of any table", GRANT_STEP)
@@ -227,6 +238,10 @@ def evaluate(rows: list[dict], thresholds: Thresholds) -> list[Finding]:
             findings.append(_finding(row, severity, "~{:.0f}% estimated", REDUCE_STEP))
     if unreadable:
         findings.append(_not_checked(unreadable, "this login cannot read them", GRANT_STEP))
+    if protected:
+        findings.append(_not_checked(
+            protected, "row-level security hides their statistics from this login", PROTECTED_STEP
+        ))
     if not_analyzed:
         findings.append(_not_checked(
             not_analyzed, "they have incomplete or no current statistics", "Run ANALYZE and check column statistics settings."
