@@ -41,7 +41,8 @@ and supplies material for The Data Alchemist.
 - PostgreSQL 14 and later.
 - Each connection is a read-only session with a statement timeout (default 10 s)
   and a lock timeout (default 1 s).
-- The documented login is a member of `pg_monitor`, not a superuser.
+- The documented login is a member of `pg_monitor`, not a superuser. The bloat
+  estimate also needs `pg_read_all_data` (see Table bloat).
 - Development and demos use lab databases only.
 
 ## Checks
@@ -68,11 +69,20 @@ says to check the replicas too, because each server counts its own scans.
 `--exact schema.table` measures one table with `pgstattuple`, which reads the
 whole table; it is SKIPPED if that extension is missing.
 
+The estimate reads `pg_stats`, which only shows tables the login can read, so
+`pg_monitor` alone sees nothing (confirmed on PostgreSQL 16). Without read access
+the check is SKIPPED and names the grant. Because that grant exposes table data,
+it is optional. `--exact` works with `pg_monitor` alone.
+
 **Replication lag.** On a primary, reports each connected replica by time and
 bytes. On a standby, reports its own lag, and treats a standby that has replayed
 everything it received as caught up, so an idle primary does not raise a false
 alarm. With no replicas connected, says so as INFO. A disconnected replica is
 not visible to this check, and the output says that.
+
+Time lag seen from the primary can stay low while a replica is stuck: with replay
+paused, PostgreSQL 16 still reported 0.16 s while 27 MB waited. Either limit,
+time or bytes, is therefore enough to raise a finding.
 
 ## Output
 
