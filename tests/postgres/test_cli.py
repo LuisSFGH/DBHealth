@@ -1,4 +1,8 @@
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -163,3 +167,24 @@ def test_incomplete_exit_and_context(bare_dsn):
     assert report["context"]["engine"] == "postgres"
     assert report["context"]["server_role"] == "primary"
     assert report["summary"]["checks_total"] == 4
+
+
+@pytest.mark.parametrize("error", [RuntimeError("boom"), OSError(28, "No space left on device"),
+                                   BrokenPipeError(32, "Broken pipe"), KeyboardInterrupt()])
+def test_a_crash_is_not_mistaken_for_a_warning(primary_dsn, monkeypatch, error):
+    def crash(conn, thresholds):
+        raise error
+
+    monkeypatch.setitem(cli.CHECKS, "queries", crash)
+    assert_could_not_run(dbhealth("--dsn", primary_dsn))
+
+
+@pytest.mark.skipif(not Path("/dev/full").exists(), reason="needs /dev/full")
+def test_report_that_cannot_be_written_exits_3(primary_dsn):
+    with open("/dev/full", "w") as full:
+        r = subprocess.run([sys.executable, "-c", "from dbhealth.cli import main; main()",
+                            "check", "postgres", "--dsn", primary_dsn],
+                           stdout=full, stderr=subprocess.PIPE, text=True,
+                           env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).parents[1])})
+    assert r.returncode == 3
+    assert "No space left" in r.stderr and "Traceback" not in r.stderr

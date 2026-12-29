@@ -29,7 +29,7 @@ def orders(admin):
 
 
 def check_as(dsn, **thresholds):
-    with connect(dsn) as conn:
+    with connect(dsn) as conn, conn.read_only_transaction():
         return check(conn, Thresholds(**thresholds))
 
 

@@ -1,5 +1,7 @@
 """Table bloat: space a table occupies but does not need."""
 
+import math
+
 import psycopg
 from psycopg import sql
 
@@ -8,46 +10,46 @@ from dbhealth.core.thresholds import Thresholds
 from dbhealth.core.units import MB, format_size
 from dbhealth.engines.postgres.runner import CheckSkipped
 
-# Compares the pages a table has with the pages its rows should need, from
-# statistics alone, so it reads no table and waits for no lock.
-#
-# A row takes 4 bytes in the page's item list, a 23-byte header plus one bit
-# per column if there are NULLs, and its data; both parts are padded to 8 bytes.
-# A page loses 24 bytes to its own header.
+# Values up to this size, header included, are stored without alignment.
+SHORT_VALUE = 127
+
+# Everything here comes from statistics, so it reads no table and waits for no lock.
 #
 # pg_stats holds a second set of rows (inherited) for parents, which describes
 # the parent and its children together and does not belong here.
 ESTIMATE = """
-with widths as (
-  select schemaname, tablename, sum((1 - null_frac) * avg_width) as data_width,
-         bool_or(null_frac > 0) as has_nulls, count(*) as cols
+with stats as materialized (
+  select schemaname, tablename, attname, null_frac, avg_width
   from pg_stats
   where not inherited
-  group by 1, 2
 ), tables as (
-  select format('%I.%I', n.nspname, c.relname) as name,
-         c.reltuples, c.relpages, w.data_width,
-         current_setting('block_size')::int as block_size,
-         has_table_privilege(c.oid, 'select') as readable,
-         (select count(*) from pg_attribute a
-          where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped) as table_cols,
-         w.cols as known_cols,
-         coalesce((select option_value::int from pg_options_to_table(c.reloptions)
-                   where option_name = 'fillfactor'), 100) as fillfactor,
-         4 + ceil((23 + case when w.has_nulls then ceil(w.cols / 8.0) else 0 end) / 8.0) * 8
-           + ceil(w.data_width / 8.0) * 8 as row_bytes
+  select c.oid, n.nspname, c.relname, c.reltuples, c.relpages, c.reloptions
   from pg_class c
   join pg_namespace n on n.oid = c.relnamespace
-  left join widths w on w.schemaname = n.nspname and w.tablename = c.relname
   where c.relkind = 'r' and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
+), columns as (
+  select t.oid, count(*) = count(s.attname) as all_known,
+         array_agg(s.null_frac::float8 order by a.attnum) as null_fracs,
+         array_agg(s.avg_width order by a.attnum) as widths,
+         array_agg(a.attlen::int order by a.attnum) as lengths,
+         array_agg(case a.attalign when 'd' then 8 when 'i' then 4 when 's' then 2 else 1 end
+                   order by a.attnum) as alignments
+  from tables t
+  join pg_attribute a on a.attrelid = t.oid and a.attnum > 0 and not a.attisdropped
+  left join stats s on s.schemaname = t.nspname and s.tablename = t.relname
+                   and s.attname = a.attname
+  group by t.oid
 )
-select name, reltuples, readable, (data_width is not null and known_cols = table_cols and readable) as has_statistics,
-       relpages::bigint * block_size as size_bytes,
-       case when relpages = 0 then 0 else
-         greatest(0, 100 * (1 -
-           ceil(reltuples * row_bytes / ((block_size - 24) * fillfactor / 100.0)) / relpages))
-       end::float8 as bloat_pct
-from tables
+select format('%I.%I', t.nspname, t.relname) as name, t.reltuples, t.relpages,
+       has_table_privilege(t.oid, 'select') as readable,
+       coalesce(c.all_known, false) and has_table_privilege(t.oid, 'select') as has_statistics,
+       current_setting('block_size')::int as block_size,
+       t.relpages::bigint * current_setting('block_size')::int as size_bytes,
+       coalesce((select option_value::int from pg_options_to_table(t.reloptions)
+                 where option_name = 'fillfactor'), 100) as fillfactor_setting,
+       c.null_fracs, c.widths, c.lengths, c.alignments
+from tables t
+left join columns c on c.oid = t.oid
 order by size_bytes desc, name
 """
 
@@ -91,7 +93,57 @@ REDUCE_STEP = (
 
 def check(conn: psycopg.Connection, thresholds: Thresholds) -> list[Finding]:
     """Estimate every ordinary table."""
-    return evaluate(conn.execute(ESTIMATE).fetchall(), thresholds)
+    rows = conn.execute(ESTIMATE).fetchall()
+    for row in rows:
+        row["bloat_pct"] = estimated_pct(row) if row["has_statistics"] else None
+    return evaluate(rows, thresholds)
+
+
+def estimated_pct(row: dict) -> float:
+    """Compare the pages a table has with the pages its rows should need."""
+    if row["relpages"] == 0:
+        return 0.0
+    columns = zip(row["null_fracs"], row["widths"], row["lengths"], row["alignments"])
+    # A page loses 24 bytes to its own header.
+    usable = (row["block_size"] - 24) * row["fillfactor_setting"] / 100
+    needed = math.ceil(row["reltuples"] * row_bytes(list(columns)) / usable)
+    return max(0.0, 100 * (1 - needed / row["relpages"]))
+
+
+def row_bytes(columns: list[tuple[float, int, int, int]]) -> float:
+    """Average bytes a row takes in a page, including the gaps between its columns.
+
+    Each column is (share of NULLs, average width, pg_attribute.attlen, alignment),
+    in table order. PostgreSQL starts a column at a multiple of its alignment, so
+    a bigint after a boolean leaves 7 bytes unused.
+    """
+    # 23 bytes of header, plus one bit per column if there are NULLs.
+    has_nulls = any(null_frac > 0 for null_frac, *_ in columns)
+    header = _padded(23 + (math.ceil(len(columns) / 8) if has_nulls else 0))
+    data = 0.0
+    # Where the next column can start, modulo 8, and how likely that is. NULLs
+    # take no space, and text varies in length, so it is not always one place.
+    offsets = [1.0] + [0.0] * 7
+    for null_frac, width, length, alignment in columns:
+        varies = length < 0
+        if varies and width <= SHORT_VALUE:
+            alignment = 1
+        after = [chance * null_frac for chance in offsets]
+        for offset, chance in enumerate(offsets):
+            chance *= 1 - null_frac
+            taken = -offset % alignment + width
+            data += chance * taken
+            if varies:
+                after = [x + chance / 8 for x in after]
+            else:
+                after[(offset + taken) % 8] += chance
+        offsets = after
+    data += sum(chance * (-offset % 8) for offset, chance in enumerate(offsets))
+    return 4 + header + data  # 4 for the page's item list
+
+
+def _padded(size: int) -> int:
+    return math.ceil(size / 8) * 8
 
 
 def evaluate(rows: list[dict], thresholds: Thresholds) -> list[Finding]:

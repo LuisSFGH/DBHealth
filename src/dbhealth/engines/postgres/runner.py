@@ -6,6 +6,7 @@ import psycopg
 
 from dbhealth.core.findings import Finding, Severity
 from dbhealth.core.thresholds import Thresholds
+from dbhealth.engines.postgres.connection import ReadOnlyConnection
 
 Check = Callable[[psycopg.Connection, Thresholds], list[Finding]]
 
@@ -20,14 +21,15 @@ class CheckSkipped(Exception):
 
 
 def run_checks(
-    conn: psycopg.Connection, thresholds: Thresholds, checks: dict[str, Check],
+    conn: ReadOnlyConnection, thresholds: Thresholds, checks: dict[str, Check],
     *, coverage: dict[str, str] | None = None,
 ) -> list[Finding]:
     findings = []
     for name, check in checks.items():
         status = "completed"
         try:
-            result = check(conn, thresholds)
+            with conn.read_only_transaction():
+                result = check(conn, thresholds)
             findings += result
             if any(item.severity == Severity.SKIPPED for item in result):
                 status = "partial"

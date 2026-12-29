@@ -26,7 +26,7 @@ def create_bloated(admin, table, rows=20_000):
 
 
 def check_as(dsn, thresholds=SMALL):
-    with connect(dsn) as conn:
+    with connect(dsn) as conn, conn.read_only_transaction():
         return check(conn, thresholds)
 
 
@@ -104,7 +104,7 @@ def test_database_with_nothing_to_report(admin, primary_dsn):
 
 
 def exact_as(dsn, table, thresholds=SMALL):
-    with connect(dsn) as conn:
+    with connect(dsn) as conn, conn.read_only_transaction():
         return check_exact(conn, thresholds, table)
 
 
@@ -152,3 +152,24 @@ def test_partial_column_access_does_not_create_bloat_estimate(admin, monitor_dsn
     admin.execute("grant select (id) on partial_access to monitor")
     with pytest.raises(CheckSkipped):
         check_as(monitor_dsn)
+
+
+@pytest.mark.parametrize("columns,values", [
+    ("a bool, b bigint, c bool, d bigint, e bool, f bigint, g bool, h bigint",
+     "true, i, true, i, true, i, true, i"),
+    ("id bigint, active bool, created timestamptz, qty smallint, customer bigint, flag bool,"
+     " updated timestamptz", "i, true, now(), 1, i, false, now()"),
+    ("a bool, b bigint, c bool, d bigint",
+     "true, case when i % 2 = 0 then i end, true, i"),
+    ("name text, a bigint, code text, b bigint",
+     "repeat('x', i % 40), i, repeat('y', i % 9), i"),
+    ("a bool, body text, b bigint", "true, repeat('x', 150 + i % 50), i"),
+])
+def test_estimate_agrees_with_measurement_on_a_fresh_table(admin, schema, primary_dsn, columns, values):
+    admin.execute(f"create table fresh ({columns}) with (autovacuum_enabled = off)")
+    admin.execute(f"insert into fresh select {values} from generate_series(1, 100000) i")
+    admin.execute("analyze fresh")
+    everything = Thresholds(bloat_warning_pct=0, bloat_warning_mb=0)
+    estimated = [x.values["bloat_pct"] for x in check_as(primary_dsn, everything)]
+    [measured] = exact_as(primary_dsn, f"{schema}.fresh")
+    assert max(estimated, default=0) == pytest.approx(measured.values["bloat_pct"], abs=4)

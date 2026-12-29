@@ -1,4 +1,7 @@
-"""Open a session that cannot change the database or hold it up for long."""
+"""Run checks that cannot change the database or hold it up for long."""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import psycopg
 from psycopg.rows import dict_row
@@ -21,26 +24,47 @@ def require_supported_version(version: int) -> None:
         )
 
 
+class ReadOnlyConnection(psycopg.Connection):
+    """Every setting lasts for one transaction only.
+
+    A pooler in transaction mode shares server connections between applications,
+    so a setting made for the session would stay behind and reach the others.
+    """
+
+    timeout_seconds: int
+    lock_timeout_seconds: int
+
+    @contextmanager
+    def read_only_transaction(self) -> Iterator[None]:
+        """Run the statements of one check, within the limits."""
+        with self.transaction():
+            # The path keeps catalog functions from resolving through user schemas.
+            self.execute(
+                "select pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true),"
+                " pg_catalog.set_config('statement_timeout', %s, true),"
+                " pg_catalog.set_config('lock_timeout', %s, true)",
+                (f"{self.timeout_seconds}s", f"{self.lock_timeout_seconds}s"),
+            )
+            yield
+
+
 def connect(dsn: str, timeout_seconds: int = 10,
             connect_timeout_seconds: int = CONNECT_TIMEOUT_SECONDS,
-            lock_timeout_seconds: int = LOCK_TIMEOUT_SECONDS) -> psycopg.Connection:
-    conn = psycopg.connect(dsn, autocommit=True, row_factory=dict_row,
-                           connect_timeout=connect_timeout_seconds)
+            lock_timeout_seconds: int = LOCK_TIMEOUT_SECONDS) -> ReadOnlyConnection:
+    # Without client_encoding, text from an SQL_ASCII database arrives as bytes.
+    # Prepared statements would outlive the transaction, so there are none.
+    conn = ReadOnlyConnection.connect(
+        dsn, autocommit=True, row_factory=dict_row, prepare_threshold=None,
+        connect_timeout=connect_timeout_seconds, client_encoding="UTF8",
+    )
     try:
         require_supported_version(conn.info.server_version)
-        # SET after connecting, so that options in the user's DSN survive but
-        # cannot make the session writable.
-        conn.execute("set default_transaction_read_only = on")
-        # Do not resolve unqualified catalog functions through user schemas.
-        conn.execute("set search_path = pg_catalog, pg_temp")
-        # Otherwise text from an SQL_ASCII database arrives as bytes.
-        conn.execute("set client_encoding = 'UTF8'")
-        for name, seconds in [
-            ("statement_timeout", timeout_seconds),
-            ("lock_timeout", lock_timeout_seconds),
-        ]:
-            conn.execute("select pg_catalog.set_config(%s, %s, false)", (name, f"{seconds}s"))
+        # Makes transaction() send BEGIN READ ONLY, which options in the user's
+        # DSN cannot override; it changes nothing on the server by itself.
+        conn.read_only = True
     except BaseException:
         conn.close()
         raise
+    conn.timeout_seconds = timeout_seconds
+    conn.lock_timeout_seconds = lock_timeout_seconds
     return conn
