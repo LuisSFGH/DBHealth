@@ -28,8 +28,14 @@ def load_thresholds(path: Path | None) -> Thresholds:
     if path is None:
         return Thresholds()
     with open(path, "rb") as file:
-        settings = tomllib.load(file)
+        try:
+            settings = tomllib.load(file)
+        except ValueError as error:  # also raised for text that is not UTF-8
+            raise ValueError(f"{path} is not valid TOML: {error}") from None
     unknown = sorted(settings.keys() - {field.name for field in fields(Thresholds)})
     if unknown:
         raise ValueError(f"unknown setting in {path}: {', '.join(unknown)}")
+    for name, value in settings.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not value >= 0:
+            raise ValueError(f"{name} in {path} must be a number, zero or more")
     return Thresholds(**settings)
