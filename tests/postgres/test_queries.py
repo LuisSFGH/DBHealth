@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 
 from dbhealth.core.findings import Severity
 from dbhealth.core.thresholds import Thresholds
@@ -171,3 +172,44 @@ def test_no_reset_is_suggested_when_the_query_id_is_hidden(run_slowly, primary_d
         finally:
             conn.execute("grant pg_monitor to monitor")
     assert found.object == "" and "reset" not in found.next_step
+
+
+@pytest.mark.parametrize("text", [
+    r"create server s options (path 'C:\data\', token 's3cret')",
+    r"create server s options (path 'it\'s', token 's3cret')",  # standard_conforming_strings = off
+    r"create server s options (path E'it\'s', token 's3cret')",
+    r"select date'C:\', 's3cret'",
+    """comment on table "it's" is 's3cret'""",
+    "select 1 /* a /* b */ s3cret */",
+    "select 1 /* s3cret",
+    "select 's3cret",
+    "do $\u00e9tag$ s3cret $\u00e9tag$",
+    "do $a$ s3cret",
+])
+def test_quoted_values_and_comments_are_hidden(text):
+    shown = readable(text)
+    assert "s3cret" not in shown and "***" in shown
+
+
+@pytest.mark.parametrize("text,shown", [
+    ("""select "it's", "a--b" from t where id = $1""", """select "it's", "a--b" from t where id = $1"""),
+    (r"copy t from 'C:\data\file' with (header)", "copy t from *** with (header)"),
+    ("select 'it''s' /* note */ from t", "select *** *** from t"),
+])
+def test_the_rest_of_the_statement_stays(text, shown):
+    assert readable(text) == shown
+
+
+def test_skipped_when_the_extension_was_not_updated(bare_dsn):
+    """pg_upgrade keeps the old version until someone updates it."""
+    dsn = make_conninfo(bare_dsn, dbname="old_extension")
+    with psycopg.connect(bare_dsn, autocommit=True) as conn:
+        conn.execute("create database old_extension")
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("create extension pg_stat_statements version '1.8'")
+        with pytest.raises(CheckSkipped) as exc:
+            check_as(dsn)
+        assert "1.8" in exc.value.reason
+        [command] = re.findall(r"ALTER EXTENSION \w+ UPDATE", exc.value.next_step)
+        conn.execute(command)
+        check_as(dsn)

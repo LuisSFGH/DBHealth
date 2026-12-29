@@ -106,7 +106,9 @@ including `--exact`.
 Two checks use extensions that ship with PostgreSQL:
 
 - `queries` needs `pg_stat_statements` in `shared_preload_libraries`, a restart,
-  and `CREATE EXTENSION pg_stat_statements` in the database.
+  and `CREATE EXTENSION pg_stat_statements` in the database. After a server
+  upgrade the extension can still be an old version; `queries` needs 1.9 or later,
+  which `ALTER EXTENSION pg_stat_statements UPDATE` installs.
 - `--exact` needs `CREATE EXTENSION pgstattuple` in the database.
 
 ### Connect

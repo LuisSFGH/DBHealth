@@ -13,7 +13,8 @@ from dbhealth.engines.postgres.runner import CheckSkipped
 QUERY_TEXT_LENGTH = 200
 
 EXTENSION_SCHEMA = """
-select n.nspname as schema
+select n.nspname as schema, e.extversion as version,
+       string_to_array(e.extversion, '.')::int[] < '{1,9}' as outdated
 from pg_extension e join pg_namespace n on n.oid = e.extnamespace
 where e.extname = 'pg_stat_statements'
 """
@@ -49,11 +50,22 @@ _PASSWORD = re.compile(
 )
 
 
+# Quoted names are matched so that a quote inside one does not count, and are kept.
+# When it is unclear where a value ends, everything after it is hidden: a missing
+# end, a comment inside a comment, or a backslash before the closing quote, whose
+# meaning depends on standard_conforming_strings.
 _LITERALS = re.compile(
-    r"(?P<dollar>\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$).*?(?P=dollar)"
-    r"|(?:[eE])?'(?:''|\\.|[^'\\])*'"
-    r"|--[^\r\n]*|/\*.*?\*/",
-    re.DOTALL,
+    r"""
+      (?P<name> "(?:""|[^"])*" )
+    | (?P<dollar> \$(?:[^\W\d]\w*)?\$ ) (?: .*?(?P=dollar) | .* )
+    | (?<![\w$]) [eE]'(?:''|\\.|[^'\\])*'
+    | '(?:''|[^'\\]|\\(?!'))*'
+    | '.*
+    | --[^\r\n]*
+    | /\*(?:(?!/\*|\*/).)*\*/
+    | /\*.*
+    """,
+    re.DOTALL | re.VERBOSE,
 )
 
 
@@ -64,6 +76,11 @@ def check(conn: psycopg.Connection, thresholds: Thresholds, *,
         raise CheckSkipped(
             "pg_stat_statements not installed",
             f"{PRELOAD_STEP} if that is not done yet, then {CREATE_STEP}.",
+        )
+    if extension["outdated"]:
+        raise CheckSkipped(
+            f"pg_stat_statements {extension['version']} is too old; version 1.9 or later is needed",
+            "Run ALTER EXTENSION pg_stat_statements UPDATE in this database.",
         )
     statement = SLOW_QUERIES.format(
         statements=sql.Identifier(extension["schema"], "pg_stat_statements"),
@@ -123,6 +140,6 @@ def readable(query: str | None) -> str:
     """Best-effort display only, not a security-grade SQL sanitizer."""
     # Hide quoted values (including URI credentials), dollar-quoted bodies and
     # comments. Unquoted/obfuscated values may still be sensitive.
-    text = _LITERALS.sub(" *** ", query or "")
+    text = _LITERALS.sub(lambda found: found["name"] or " *** ", query or "")
     text = " ".join(text.split())
     return _PASSWORD.sub(r"\1 ***", text)[:QUERY_TEXT_LENGTH]
