@@ -130,7 +130,8 @@ lag_critical_mb = 1024
 ## Good to know
 
 - Each server counts only its own index scans. Before dropping an index, run the
-  check on every replica too.
+  check on every replica too. PostgreSQL does not record when an index was
+  created, so a new one can look unused for as long as statistics go back.
 - The bloat estimate comes from statistics and is only as fresh as the last
   `ANALYZE`.
 - A disconnected replica is not visible from the primary.

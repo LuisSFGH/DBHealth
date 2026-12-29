@@ -49,7 +49,8 @@ def evaluate(row: dict, thresholds: Thresholds) -> Finding:
             "stats_days": None if days is None else round(days, 1),
         },
         next_step=(
-            "Before dropping it, check every replica too: each server counts only its own scans."
+            "Before dropping it, make sure it is not new, and check every replica too: "
+            "each server counts only its own scans."
         ),
     )
 

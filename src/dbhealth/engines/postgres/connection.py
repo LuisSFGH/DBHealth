@@ -27,6 +27,8 @@ def connect(dsn: str, timeout_seconds: int = 10) -> psycopg.Connection:
         # SET after connecting, so that options in the user's DSN survive but
         # cannot make the session writable.
         conn.execute("set default_transaction_read_only = on")
+        # Otherwise text from an SQL_ASCII database arrives as bytes.
+        conn.execute("set client_encoding = 'UTF8'")
         for name, seconds in [
             ("statement_timeout", timeout_seconds),
             ("lock_timeout", LOCK_TIMEOUT_SECONDS),

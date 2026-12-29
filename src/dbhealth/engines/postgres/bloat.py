@@ -90,8 +90,9 @@ def check(conn: psycopg.Connection, thresholds: Thresholds) -> list[Finding]:
 
 
 def evaluate(rows: list[dict], thresholds: Thresholds) -> list[Finding]:
-    known = [row for row in rows if row["has_statistics"]]
-    unknown = [row for row in rows if not row["has_statistics"]]
+    # TRUNCATE sets reltuples back to -1 but leaves the old statistics behind.
+    known = [row for row in rows if row["has_statistics"] and row["reltuples"] >= 0]
+    unknown = [row for row in rows if not (row["has_statistics"] and row["reltuples"] >= 0)]
     unreadable = [row for row in unknown if row["reltuples"] >= 0 and not row["readable"]]
     # An empty table has no statistics even after ANALYZE.
     not_analyzed = [
@@ -110,7 +111,7 @@ def evaluate(rows: list[dict], thresholds: Thresholds) -> list[Finding]:
         findings.append(_not_checked(unreadable, "this login cannot read them", GRANT_STEP))
     if not_analyzed:
         findings.append(_not_checked(
-            not_analyzed, "they have no statistics yet", "Run ANALYZE in this database."
+            not_analyzed, "they have no current statistics", "Run ANALYZE in this database."
         ))
     return findings
 

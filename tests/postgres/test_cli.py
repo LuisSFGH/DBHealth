@@ -1,7 +1,9 @@
 import json
 
+import psycopg
 import pytest
 from click.testing import CliRunner
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from dbhealth import cli
 
@@ -90,8 +92,6 @@ def test_exact_replaces_the_estimate_and_keeps_other_checks(bloated, monitor_dsn
 
 
 def test_connection_from_environment(monitor_dsn):
-    from psycopg.conninfo import conninfo_to_dict
-
     parts = conninfo_to_dict(monitor_dsn)
     r = dbhealth(PGHOST=parts["host"], PGPORT=str(parts["port"]),
                  PGUSER=parts["user"], PGDATABASE=parts["dbname"])
@@ -130,3 +130,24 @@ def test_lost_connection_exits_3(primary_dsn, monkeypatch):
     assert r.exit_code == 3
     assert "connection was lost" in r.stderr
     assert "No problems found" not in r.output
+
+
+def test_database_without_an_encoding(bare_dsn, config):
+    """SQL_ASCII databases can hold bytes that are not valid text."""
+    path = config("query_warning_ms = 20\nquery_min_calls = 1\nindex_min_mb = 0")
+    dsn = make_conninfo(bare_dsn, dbname="no_encoding")
+    with psycopg.connect(bare_dsn, autocommit=True) as conn:
+        conn.execute("create database no_encoding encoding 'SQL_ASCII' locale 'C'"
+                     " template template0")
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("create extension pg_stat_statements")
+        conn.execute("create table orders (customer int)")
+        conn.execute("create index orders_old_idx on orders (customer)")
+        conn.execute("select pg_sleep(0.05)")
+        r = dbhealth("--dsn", dsn, "--config", path, "--json")
+        assert "pg_sleep" in findings(r, "queries")[0]["message"]
+
+        conn.execute(b'select pg_sleep(0.05), 1 as "caf\xe9"')
+        r = dbhealth("--dsn", dsn, "--config", path, "--json")
+        assert [x["severity"] for x in findings(r, "queries")] == ["SKIPPED"]
+        assert [x["object"] for x in findings(r, "indexes")] == ["public.orders_old_idx"]

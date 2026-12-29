@@ -87,6 +87,14 @@ def test_never_analyzed_tables_are_one_info(admin, primary_dsn, monitor_dsn):
         assert "ANALYZE" in found.next_step
 
 
+def test_old_statistics_of_a_truncated_table_are_not_used(admin, primary_dsn):
+    create_bloated(admin, "orders")
+    admin.execute("truncate orders")
+    admin.execute("insert into orders select i, 'x' from generate_series(1, 20000) i")
+    [found] = check_as(primary_dsn)
+    assert found.severity == INFO and found.values["tables"] == 1
+
+
 def test_database_with_nothing_to_report(admin, primary_dsn):
     assert check_as(primary_dsn) == []
     admin.execute("create table empty (i int)")

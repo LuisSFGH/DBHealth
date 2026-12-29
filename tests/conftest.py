@@ -18,6 +18,7 @@ from psycopg.conninfo import make_conninfo
 PRIMARY_PORT = 54329
 STANDBY_PORT = 54330
 PLAIN_PORT = 54331
+ARCHIVE_PORT = 54332
 SUPERUSER = "dbhealth_admin"
 
 SETTINGS = """
@@ -118,17 +119,34 @@ def monitor_dsn(primary_dsn):
     return make_conninfo(primary_dsn, user="monitor")
 
 
-@pytest.fixture(scope="session")
-def standby_dsn(bindir, server_dir, primary_dsn):
-    data = server_dir / "standby"
+@contextmanager
+def new_standby(bindir, server_dir, primary_dsn, name, port, *options):
+    """Copy the primary and start the copy as a standby; gives the superuser's DSN."""
+    data = server_dir / name
     source = make_conninfo(primary_dsn, dbname=None, application_name="replica1")
     run(bindir / "pg_basebackup", "-D", data, "-R", "-X", "stream", "-c", "fast",
         "--no-sync", "-d", source)
     try:
-        start(bindir, data, STANDBY_PORT)
-        yield make_conninfo(primary_dsn, port=STANDBY_PORT)
+        start(bindir, data, port, *options)
+        yield make_conninfo(primary_dsn, port=port)
     finally:
         stop(bindir, data)
+
+
+@pytest.fixture(scope="session")
+def standby_dsn(bindir, server_dir, primary_dsn):
+    with new_standby(bindir, server_dir, primary_dsn, "standby", STANDBY_PORT) as dsn:
+        yield dsn
+
+
+@pytest.fixture(scope="session")
+def archive_standby_dsn(bindir, server_dir, primary_dsn):
+    """A standby that never streams, as when it restores from archived files."""
+    options = "-c primary_conninfo="
+    with new_standby(
+        bindir, server_dir, primary_dsn, "archive", ARCHIVE_PORT, options
+    ) as dsn:
+        yield dsn
 
 
 @pytest.fixture

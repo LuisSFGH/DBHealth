@@ -18,10 +18,13 @@ order by name, address
 """
 
 # After a restart the receive position can start a little before the replay one.
+# It is NULL on a standby that has not streamed since it started, and greatest()
+# would turn that NULL into 0, which reads as caught up.
 STANDBY = """
 select extract(epoch from now() - pg_last_xact_replay_timestamp())::float8 as lag_seconds,
-       greatest(0, pg_wal_lsn_diff(pg_last_wal_receive_lsn(),
-                                   pg_last_wal_replay_lsn()))::bigint as lag_bytes,
+       case when pg_last_wal_receive_lsn() is not null then
+         greatest(0, pg_wal_lsn_diff(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()))
+       end::bigint as lag_bytes,
        exists (select from pg_stat_wal_receiver) as receiving
 """
 
@@ -62,7 +65,26 @@ def evaluate_standby(row: dict, thresholds: Thresholds) -> list[Finding]:
         if not row["receiving"]:
             message += ", but it is not receiving from a primary now"
         return [_finding(name, Severity.INFO, message, {"lag_seconds": 0, "lag_bytes": 0})]
+    if row["lag_bytes"] is None:
+        return [_not_streaming(name, row["lag_seconds"], thresholds)]
     return [_lag_finding(name, row["lag_seconds"], row["lag_bytes"], thresholds)]
+
+
+def _not_streaming(name: str, seconds: float | None, thresholds: Thresholds) -> Finding:
+    """Only the time is known, and an idle primary looks the same as real lag."""
+    severity = severity_for(seconds, None, thresholds) or Severity.INFO
+    if seconds is None:
+        last = "it has not replayed any transaction since it started"
+    else:
+        last = (f"its last replayed transaction was {seconds:,.0f} s ago, "
+                "which is normal only if the primary is idle")
+    return _finding(
+        name,
+        severity,
+        f"{name} is not streaming from a primary; {last}",
+        {"lag_seconds": seconds, "lag_bytes": None},
+        "Check primary_conninfo, or restore_command if it restores from an archive.",
+    )
 
 
 def severity_for(

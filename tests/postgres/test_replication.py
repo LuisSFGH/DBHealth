@@ -119,3 +119,16 @@ def test_skipped_when_the_login_cannot_see_lag(standby, primary_dsn, monitor_dsn
         finally:
             conn.execute("grant pg_monitor to monitor")
     assert "pg_monitor" in exc.value.next_step
+
+
+def test_standby_that_never_streamed_is_not_called_caught_up(archive_standby_dsn):
+    [found] = check_as(archive_standby_dsn)
+    assert "caught up" not in found.message
+    assert found.values["lag_bytes"] is None
+
+
+def test_standby_restoring_from_archive_is_judged_by_time():
+    row = {"lag_seconds": 9000.0, "lag_bytes": None, "receiving": False}
+    [found] = evaluate_standby(row, Thresholds())
+    assert found.severity == CRITICAL
+    assert "9,000 s ago" in found.message and "idle" in found.message

@@ -55,6 +55,8 @@ def test_only_plain_unused_index_is_reported(orders, schema, monitor_dsn):
     assert [x.object for x in found] == [f"{schema}.orders_old_idx"]
     assert (found[0].engine, found[0].check) == ("postgres", "indexes")
     assert "replica" in found[0].next_step
+    # The history can be longer than the life of the index, which PostgreSQL does not record.
+    assert "not new" in found[0].next_step
 
 
 def test_invalid_index_is_not_reported(admin, orders, monitor_dsn):
