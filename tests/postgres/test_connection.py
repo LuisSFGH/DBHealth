@@ -44,3 +44,11 @@ def test_versions_below_14_are_refused():
 def test_connects_to_a_standby(standby_dsn):
     with connect(standby_dsn) as c:
         assert c.execute("select pg_is_in_recovery() as standby").fetchone()["standby"]
+
+
+def test_explicit_connection_lock_timeout_and_catalog_path(primary_dsn):
+    dsn = primary_dsn + " options='-c search_path=public'"
+    with connect(dsn, connect_timeout_seconds=6, lock_timeout_seconds=2) as conn:
+        assert show(conn, "lock_timeout") == "2s"
+        assert show(conn, "search_path") == "pg_catalog, pg_temp"
+        assert conn.info.get_parameters()["connect_timeout"] == "6"

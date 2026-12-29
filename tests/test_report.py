@@ -30,13 +30,14 @@ def test_text_when_nothing_found():
 
 def test_text_when_only_info_or_skipped():
     text = render_text([finding(Severity.SKIPPED, "queries"), finding(Severity.INFO, "bloat")])
-    assert text.splitlines()[-1] == "No problems found in the checks that ran."
+    assert "Assessment incomplete" in text
+    assert "No problems found" not in text
     assert "No problems found" not in render_text([warning])
 
 
 def test_json_shape():
     d = json.loads(render_json([warning]))
-    assert d["version"] == 1
+    assert d["version"] == 2
     assert set(d["findings"][0]) == {
         "engine", "check", "severity", "object", "message", "values", "next_step"
     }

@@ -1,5 +1,6 @@
 """Limits that decide when a measurement becomes a finding."""
 
+import math
 import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -38,4 +39,24 @@ def load_thresholds(path: Path | None) -> Thresholds:
     for name, value in settings.items():
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not value >= 0:
             raise ValueError(f"{name} in {path} must be a number, zero or more")
-    return Thresholds(**settings)
+    integer_fields = {"query_min_calls", "query_limit", "index_min_stats_days"}
+    for name, value in settings.items():
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"{name} in {path} must be finite")
+        if name in integer_fields and (not isinstance(value, int) or value > 2**63 - 1):
+            raise ValueError(f"{name} in {path} must be an integer")
+        if name.endswith("_pct") and value > 100:
+            raise ValueError(f"{name} in {path} must be between 0 and 100")
+    thresholds = Thresholds(**settings)
+    if thresholds.query_limit < 1:
+        raise ValueError("query_limit must be at least 1")
+    for warning, critical in (
+        ("query_warning_ms", "query_critical_ms"),
+        ("bloat_warning_pct", "bloat_critical_pct"),
+        ("bloat_warning_mb", "bloat_critical_mb"),
+        ("lag_warning_seconds", "lag_critical_seconds"),
+        ("lag_warning_mb", "lag_critical_mb"),
+    ):
+        if getattr(thresholds, warning) > getattr(thresholds, critical):
+            raise ValueError(f"{warning} must not exceed {critical}")
+    return thresholds

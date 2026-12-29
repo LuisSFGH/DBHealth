@@ -80,7 +80,7 @@ def test_json_and_warning_exit_code(bloated, primary_dsn, config):
 
 
 def test_critical_exit_code(bloated, primary_dsn, config):
-    path = config("bloat_critical_mb = 1\nbloat_critical_pct = 40")
+    path = config("bloat_warning_mb = 1\nbloat_critical_mb = 1\nbloat_critical_pct = 40")
     assert dbhealth("--dsn", primary_dsn, "--config", path).exit_code == 2
 
 
@@ -144,10 +144,22 @@ def test_database_without_an_encoding(bare_dsn, config):
         conn.execute("create table orders (customer int)")
         conn.execute("create index orders_old_idx on orders (customer)")
         conn.execute("select pg_sleep(0.05)")
-        r = dbhealth("--dsn", dsn, "--config", path, "--json")
+        r = dbhealth("--dsn", dsn, "--config", path, "--json", "--show-query-text")
         assert "pg_sleep" in findings(r, "queries")[0]["message"]
 
         conn.execute(b'select pg_sleep(0.05), 1 as "caf\xe9"')
-        r = dbhealth("--dsn", dsn, "--config", path, "--json")
+        r = dbhealth("--dsn", dsn, "--config", path, "--json", "--show-query-text")
         assert [x["severity"] for x in findings(r, "queries")] == ["SKIPPED"]
         assert [x["object"] for x in findings(r, "indexes")] == ["public.orders_old_idx"]
+
+
+def test_incomplete_exit_and_context(bare_dsn):
+    r = dbhealth("--dsn", bare_dsn, "--json")
+    assert r.exit_code == 4, r.output
+    report = json.loads(r.stdout)
+    assert report["status"] == "INCOMPLETE"
+    assert report["assessment_complete"] is False
+    assert report["checks"]["queries"] == "skipped"
+    assert report["context"]["engine"] == "postgres"
+    assert report["context"]["server_role"] == "primary"
+    assert report["summary"]["checks_total"] == 4

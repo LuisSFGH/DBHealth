@@ -9,7 +9,9 @@ def f(severity, object="orders"):
 
 def test_exit_codes():
     assert exit_code([]) == 0
-    assert exit_code([f(INFO), f(SKIPPED)]) == 0
+    assert exit_code([f(INFO), f(SKIPPED)]) == 4
+    assert exit_code([f(SKIPPED), f(WARNING)]) == 1
+    assert exit_code([f(SKIPPED), f(CRITICAL)]) == 2
     assert exit_code([f(INFO), f(WARNING)]) == 1
     assert exit_code([f(WARNING), f(CRITICAL)]) == 2
 

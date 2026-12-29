@@ -28,7 +28,10 @@ with widths as (
   select format('%I.%I', n.nspname, c.relname) as name,
          c.reltuples, c.relpages, w.data_width,
          current_setting('block_size')::int as block_size,
-         has_any_column_privilege(c.oid, 'select') as readable,
+         has_table_privilege(c.oid, 'select') as readable,
+         (select count(*) from pg_attribute a
+          where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped) as table_cols,
+         w.cols as known_cols,
          coalesce((select option_value::int from pg_options_to_table(c.reloptions)
                    where option_name = 'fillfactor'), 100) as fillfactor,
          4 + ceil((23 + case when w.has_nulls then ceil(w.cols / 8.0) else 0 end) / 8.0) * 8
@@ -38,7 +41,7 @@ with widths as (
   left join widths w on w.schemaname = n.nspname and w.tablename = c.relname
   where c.relkind = 'r' and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
 )
-select name, reltuples, readable, data_width is not null as has_statistics,
+select name, reltuples, readable, (data_width is not null and known_cols = table_cols and readable) as has_statistics,
        relpages::bigint * block_size as size_bytes,
        case when relpages = 0 then 0 else
          greatest(0, 100 * (1 -
@@ -50,14 +53,16 @@ order by size_bytes desc, name
 
 # Not to_regclass: it needs USAGE on the schema, which pg_monitor does not give.
 FIND_TABLE = """
-select c.oid, format('%%I.%%I', n.nspname, c.relname) as name
+select c.oid, format('%%I.%%I', n.nspname, c.relname) as name,
+       coalesce((select option_value::int from pg_options_to_table(c.reloptions)
+                 where option_name = 'fillfactor'), 100) as fillfactor
 from pg_class c
 join pg_namespace n on n.oid = c.relnamespace,
      parse_ident(%(table)s) as part
 where c.relkind in ('r', 'm')
   and c.relname = part[cardinality(part)]
   and case cardinality(part)
-        when 1 then pg_table_is_visible(c.oid)
+        when 1 then false
         when 2 then n.nspname = part[1]
         else false
       end
@@ -70,13 +75,13 @@ where e.extname = 'pgstattuple'
 """
 
 MEASURE = sql.SQL("""
-select table_len as size_bytes, dead_tuple_percent + free_percent as bloat_pct
+select table_len as size_bytes, dead_tuple_percent, free_percent
 from {pgstattuple}(%(oid)s::oid::regclass)
 """)
 
 GRANT_STEP = (
-    "Grant pg_read_all_data to this login, which lets it read the data of every table, "
-    "or measure one table with --exact SCHEMA.TABLE."
+    "Grant SELECT only on the tables you want to estimate, or measure one table "
+    "with --exact SCHEMA.TABLE. pg_read_all_data is broader and can read every table."
 )
 REDUCE_STEP = (
     "Check that autovacuum keeps up with this table. VACUUM FULL or pg_repack gives the "
@@ -93,7 +98,7 @@ def evaluate(rows: list[dict], thresholds: Thresholds) -> list[Finding]:
     # TRUNCATE sets reltuples back to -1 but leaves the old statistics behind.
     known = [row for row in rows if row["has_statistics"] and row["reltuples"] >= 0]
     unknown = [row for row in rows if not (row["has_statistics"] and row["reltuples"] >= 0)]
-    unreadable = [row for row in unknown if row["reltuples"] >= 0 and not row["readable"]]
+    unreadable = [row for row in unknown if row["reltuples"] > 0 and not row["readable"]]
     # An empty table has no statistics even after ANALYZE.
     not_analyzed = [
         row for row in unknown
@@ -111,7 +116,7 @@ def evaluate(rows: list[dict], thresholds: Thresholds) -> list[Finding]:
         findings.append(_not_checked(unreadable, "this login cannot read them", GRANT_STEP))
     if not_analyzed:
         findings.append(_not_checked(
-            not_analyzed, "they have no current statistics", "Run ANALYZE in this database."
+            not_analyzed, "they have incomplete or no current statistics", "Run ANALYZE and check column statistics settings."
         ))
     return findings
 
@@ -134,11 +139,21 @@ def check_exact(conn: psycopg.Connection, thresholds: Thresholds, table: str) ->
             "For a partitioned table, name one partition.",
         )
     statement = MEASURE.format(pgstattuple=sql.Identifier(extension["schema"], "pgstattuple"))
-    row = conn.execute(statement, {"oid": found["oid"]}).fetchone() | {"name": found["name"]}
+    row = conn.execute(statement, {"oid": found["oid"]}).fetchone() | {
+        "name": found["name"], "fillfactor": found["fillfactor"]
+    }
+    row["excess_free_pct"] = excess_free_pct(row["free_percent"], row["fillfactor"])
+    row["bloat_pct"] = min(100.0, row["dead_tuple_percent"] + row["excess_free_pct"])
     severity = severity_for(row["bloat_pct"], row["size_bytes"], thresholds)
     return [_finding(
-        row, severity or Severity.INFO, "{:.0f}% measured", REDUCE_STEP if severity else ""
+        row, severity or Severity.INFO, "{:.0f}% measured (adjusted estimate)",
+        REDUCE_STEP if severity else ""
     )]
+
+
+def excess_free_pct(free_pct: float, fillfactor: int) -> float:
+    """Approximate free space beyond the intentional page reserve."""
+    return max(0.0, free_pct - (100 - fillfactor))
 
 
 def severity_for(pct: float, size_bytes: int, thresholds: Thresholds) -> Severity | None:
@@ -152,6 +167,15 @@ def severity_for(pct: float, size_bytes: int, thresholds: Thresholds) -> Severit
 
 
 def _finding(row: dict, severity: Severity, share: str, next_step: str) -> Finding:
+    values = {"bloat_pct": round(row["bloat_pct"], 1), "size_bytes": row["size_bytes"],
+              "method": "pgstattuple_adjusted" if "fillfactor" in row else "statistics_estimate"}
+    if "fillfactor" in row:
+        values.update({
+            "fillfactor": row["fillfactor"],
+            "dead_tuple_pct": round(row["dead_tuple_percent"], 1),
+            "free_pct": round(row["free_percent"], 1),
+            "excess_free_pct": round(row["excess_free_pct"], 1),
+        })
     return Finding(
         engine="postgres",
         check="bloat",
@@ -160,7 +184,7 @@ def _finding(row: dict, severity: Severity, share: str, next_step: str) -> Findi
         message=(
             f"{row['name']}: {share.format(row['bloat_pct'])}, {format_size(row['size_bytes'])}"
         ),
-        values={"bloat_pct": round(row["bloat_pct"], 1), "size_bytes": row["size_bytes"]},
+        values=values,
         next_step=next_step,
     )
 
@@ -169,7 +193,7 @@ def _not_checked(rows: list[dict], reason: str, next_step: str) -> Finding:
     return Finding(
         engine="postgres",
         check="bloat",
-        severity=Severity.INFO,
+        severity=Severity.SKIPPED,
         object="",
         message=f"{len(rows)} table{'' if len(rows) == 1 else 's'} not checked: {reason}",
         values={"tables": len(rows)},

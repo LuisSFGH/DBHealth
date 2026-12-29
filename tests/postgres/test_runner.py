@@ -34,3 +34,14 @@ def test_check_skipped_keeps_its_reason(primary_dsn):
         [x] = run_checks(c, Thresholds(), {"queries": missing})
     assert (x.engine, x.check, x.severity) == ("postgres", "queries", Severity.SKIPPED)
     assert (x.message, x.next_step) == ("missing", "install it")
+
+
+def test_coverage_includes_successful_checks_without_findings(primary_dsn):
+    coverage = {}
+    with connect(primary_dsn) as c:
+        result = run_checks(c, Thresholds(), {
+            "empty": lambda conn, thresholds: [],
+            "missing": missing,
+        }, coverage=coverage)
+    assert coverage == {"empty": "completed", "missing": "skipped"}
+    assert result[0].severity == Severity.SKIPPED

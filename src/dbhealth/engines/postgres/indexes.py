@@ -14,7 +14,7 @@ select format('%%I.%%I', s.schemaname, s.indexrelname) as index,
        format('%%I.%%I', s.schemaname, s.relname) as table,
        pg_relation_size(s.indexrelid) as size_bytes,
        (select extract(epoch from now() - stats_reset)::float8 / 86400
-        from pg_stat_database where datname = current_database()) as stats_days
+        from pg_stat_database where datname = current_database()) as database_stats_days
 from pg_stat_user_indexes s
 join pg_index i using (indexrelid)
 where s.idx_scan = 0
@@ -36,36 +36,36 @@ def check(conn: psycopg.Connection, thresholds: Thresholds) -> list[Finding]:
 
 
 def evaluate(row: dict, thresholds: Thresholds) -> Finding:
-    days = row["stats_days"]
+    days = row["database_stats_days"]
     return Finding(
         engine="postgres",
         check="indexes",
         severity=severity_for(days, thresholds.index_min_stats_days),
         object=row["index"],
-        message=f"{row['index']}: 0 scans {_period(days)}, {format_size(row['size_bytes'])}",
+        message=f"{row['index']}: unused index candidate (0 recorded scans; {_period(days)}), {format_size(row['size_bytes'])}",
         values={
             "table": row["table"],
             "size_bytes": row["size_bytes"],
-            "stats_days": None if days is None else round(days, 1),
+            "database_stats_days": None if days is None else round(days, 1),
+            "minimum_observation_days": thresholds.index_min_stats_days,
+            "index_observation_days": None,
         },
         next_step=(
-            "Before dropping it, make sure it is not new, and check every replica too: "
-            "each server counts only its own scans."
+            "Do not drop based on this snapshot. An index may be new or individually reset; "
+            "collect its scan history and check every replica too."
         ),
     )
 
 
 def severity_for(stats_days: float | None, min_days: int) -> Severity:
-    """A short or unknown history is not enough to call an index unused."""
-    if stats_days is None or stats_days < min_days:
-        return Severity.INFO
-    return Severity.WARNING
+    """Database-wide statistics age does not establish index observation age."""
+    return Severity.INFO
 
 
 def _period(days: float | None) -> str:
     if days is None:
-        return "(collection start unknown)"
+        return "database statistics start unknown"
     if days < 1:
-        return "in less than a day"
+        return "database statistics age less than a day"
     whole = int(days)
-    return f"in {whole} day{'' if whole == 1 else 's'}"
+    return f"database statistics age {whole} day{'' if whole == 1 else 's'}"

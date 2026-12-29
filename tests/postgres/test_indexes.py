@@ -33,19 +33,19 @@ def check_as(dsn, **thresholds):
         return check(conn, Thresholds(**thresholds))
 
 
-@pytest.mark.parametrize("days,expected", [(41, WARNING), (30, WARNING), (29, INFO), (None, INFO)])
+@pytest.mark.parametrize("days,expected", [(41, INFO), (30, INFO), (29, INFO), (None, INFO)])
 def test_severity(days, expected):
     assert severity_for(days, 30) == expected
 
 
 @pytest.mark.parametrize("days,text", [
-    (41.7, "0 scans in 41 days"),
-    (1.2, "0 scans in 1 day,"),
-    (0.3, "0 scans in less than a day"),
-    (None, "collection start unknown"),
+    (41.7, "database statistics age 41 days"),
+    (1.2, "database statistics age 1 day"),
+    (0.3, "database statistics age less than a day"),
+    (None, "database statistics start unknown"),
 ])
 def test_message_says_how_long_statistics_were_collected(days, text):
-    row = {"index": "s.i", "table": "s.t", "size_bytes": 2254857830, "stats_days": days}
+    row = {"index": "s.i", "table": "s.t", "size_bytes": 2254857830, "database_stats_days": days}
     found = evaluate(row, Thresholds())
     assert text in found.message and "2.1 GB" in found.message
 
@@ -56,7 +56,7 @@ def test_only_plain_unused_index_is_reported(orders, schema, monitor_dsn):
     assert (found[0].engine, found[0].check) == ("postgres", "indexes")
     assert "replica" in found[0].next_step
     # The history can be longer than the life of the index, which PostgreSQL does not record.
-    assert "not new" in found[0].next_step
+    assert "new or individually reset" in found[0].next_step
 
 
 def test_invalid_index_is_not_reported(admin, orders, monitor_dsn):
