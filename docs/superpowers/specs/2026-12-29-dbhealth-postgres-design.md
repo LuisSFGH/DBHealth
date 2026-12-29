@@ -1,6 +1,6 @@
 # DBHealth: PostgreSQL checks (stage 1)
 
-Status: draft, awaiting approval
+Status: approved 2026-12-29
 
 ## Intent
 
