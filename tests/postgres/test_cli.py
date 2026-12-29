@@ -180,11 +180,13 @@ def test_a_crash_is_not_mistaken_for_a_warning(primary_dsn, monkeypatch, error):
 
 
 @pytest.mark.skipif(not Path("/dev/full").exists(), reason="needs /dev/full")
-def test_report_that_cannot_be_written_exits_3(primary_dsn):
+@pytest.mark.parametrize("unbuffered", ["", "1"])
+def test_report_that_cannot_be_written_exits_3(primary_dsn, unbuffered):
     with open("/dev/full", "w") as full:
         r = subprocess.run([sys.executable, "-c", "from dbhealth.cli import main; main()",
                             "check", "postgres", "--dsn", primary_dsn],
                            stdout=full, stderr=subprocess.PIPE, text=True,
-                           env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).parents[1])})
+                           env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).parents[1]),
+                                "PYTHONUNBUFFERED": unbuffered})
     assert r.returncode == 3
-    assert "No space left" in r.stderr and "Traceback" not in r.stderr
+    assert "No space left" in r.stderr and len(r.stderr.strip().splitlines()) == 1

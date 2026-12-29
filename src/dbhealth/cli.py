@@ -1,5 +1,6 @@
 """The `dbhealth` command."""
 
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -142,9 +143,19 @@ def postgres(dsn: str, config: Path | None, exact: str | None, timeout: int,
     if connection_lost:
         _stop("the connection was lost during the checks")
     context["execution_duration_ms"] = round((monotonic() - start_time) * 1000)
-    click.echo(render_json(findings, context=context, coverage=coverage)
-               if as_json else render_text(findings, coverage))
+    _print_report(render_json(findings, context=context, coverage=coverage)
+                  if as_json else render_text(findings, coverage))
     sys.exit(exit_code(findings))
+
+
+def _print_report(report: str) -> None:
+    try:
+        click.echo(report)
+    except OSError as error:
+        # Python writes what is still buffered when it ends, and failing again
+        # there would replace the exit code with 120.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        _stop(f"cannot write the report: {error.strerror}")
 
 
 def _connect(dsn: str, timeout: int, connect_timeout: int, lock_timeout: int) -> ReadOnlyConnection:
