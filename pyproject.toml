@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "dbhealth"
 version = "0.2.0"
-description = "Read-only database health checks, starting with PostgreSQL"
+description = "Read-only database health assessment CLI for PostgreSQL, covering query performance, unused index candidates, table bloat, replication health, and automation-ready JSON reports."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["psycopg[binary]>=3.1", "click>=8.2"]

@@ -1,10 +1,38 @@
 # DBHealth
 
-A command-line tool that connects to a database, looks for common health
-problems and reports them in plain language. It only reads: every session is
-opened read-only, with a limit on how long a statement may run.
+[![DBHealth tests](https://github.com/LuisSFGH/DBHealth/actions/workflows/tests.yml/badge.svg)](https://github.com/LuisSFGH/DBHealth/actions/workflows/tests.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-PostgreSQL 14 and later is supported today. Planned: Oracle, MySQL, SQL Server.
+**Read-only database health assessments for database administrators, data engineers, SREs and platform engineers.**
+
+DBHealth is an open-source Python command-line tool for identifying database performance problems, operational risks and maintenance candidates. It starts with PostgreSQL and separates database-specific checks from common reporting, severity and configuration logic so that additional engines can be supported in the future.
+
+Each finding includes a severity, relevant measurements and suggested next steps. Use DBHealth for on-demand troubleshooting, scheduled assessments and integration with automation workflows.
+
+DBHealth does not automatically perform maintenance or replace continuous monitoring. Read-only checks still consume database resources; exact bloat measurements can scan an entire table.
+
+## Features
+
+- Slow-query detection with critical findings prioritized before the report limit.
+- Unused-index candidates based on observed scan counters, not automatic recommendations to drop indexes.
+- Statistics-based bloat estimates and optional fillfactor-adjusted measurements of a named table.
+- Primary and standby replication assessment, WAL backlog and detection of explicitly expected replicas that are not connected.
+- Configurable warning and critical thresholds; missing measurements are distinguished from healthy results.
+- Human-readable output and versioned JSON with execution context, severity and check coverage.
+- Read-only sessions, connection/statement/lock timeouts and query text excluded by default.
+- Dedicated monitoring account guidance, regression tests, GitHub Actions CI and dependency auditing.
+
+## Compatibility
+
+| Platform | Status |
+|---|---|
+| PostgreSQL 14+ | Implemented; PostgreSQL 16 is the version exercised in the current CI workflow |
+| Oracle | Planned, not implemented |
+| MySQL | Planned, not implemented |
+| SQL Server | Planned, not implemented |
+
+Python 3.11 or later is required; CI tests Python 3.11, 3.12 and 3.13 against PostgreSQL 16.
 
 ## What it checks
 
@@ -12,8 +40,8 @@ PostgreSQL 14 and later is supported today. Planned: Oracle, MySQL, SQL Server.
 |---|---|---|
 | `queries`: slow queries, from `pg_stat_statements` | mean over 500 ms | mean over 5 s |
 | `indexes`: unused index candidates | never (INFO candidates only) | never |
-| `bloat`: space a table occupies but does not need | over 30% and 100 MB | over 60% and 1 GB |
-| `replication`: primary recent replay latency or WAL backlog; standby local backlog | over 30 s or 100 MB | over 300 s or 1 GB |
+| `bloat`: estimated excess space in a table | over 30% and 100 MB | over 60% and 1 GB |
+| `replication`: primary recent replay latency or WAL backlog; standby local backlog | primary: over 30 s recent replay latency or 100 MB backlog; standby: over 100 MB local backlog | primary: over 300 s recent replay latency or 1 GB backlog; standby: over 1 GB local backlog |
 
 ```
 $ dbhealth check postgres --dsn service=lab
@@ -23,6 +51,7 @@ WARNING   bloat        public.orders: ~51% estimated, 142.0 MB
           Check that autovacuum keeps up with this table. VACUUM FULL or pg_repack gives the space back; VACUUM FULL blocks the table while it runs.
 WARNING   replication  replica1 (streaming): 9.2 s recent replay latency and 182.4 MB WAL backlog/latency
           Look on the replica for paused replay, long queries that hold replay back, and slow disk or network.
+Checks completed: 4/4.
 ```
 
 A check that cannot run is listed as `SKIPPED` with the reason, and the others
@@ -40,7 +69,11 @@ python3 -m venv .venv
 .venv/bin/dbhealth check postgres --help
 ```
 
-## Create the login
+## Security and connection setup
+
+Use a dedicated monitoring role, minimal grants, and certificate-verified TLS for remote production connections. The CLI sets read-only transactions and bounded connection, statement and lock timeouts. Query text is excluded from reports unless explicitly requested; opt-in scrubbing is not a security guarantee. Do not publish reports containing sensitive server or query information.
+
+### Create the login
 
 Use a login of its own, not a superuser:
 
@@ -76,7 +109,7 @@ Two checks use extensions that ship with PostgreSQL:
   and `CREATE EXTENSION pg_stat_statements` in the database.
 - `--exact` needs `CREATE EXTENSION pgstattuple` in the database.
 
-## Connect
+### Connect
 
 Keep the password out of `--dsn`, because other users of the machine can see
 command lines and your shell saves them. Use a
@@ -112,6 +145,74 @@ variables apply.
 | `--show-query-text` | Opt in to best-effort scrubbed SQL text; may still reveal sensitive information |
 | `--expected-replica NAME` | Expected primary-side application name; repeat to report missing replicas |
 | `--json` | Print the findings as JSON |
+
+## JSON reports
+
+```bash
+dbhealth check postgres --dsn service=lab --json
+```
+
+The following is an illustrative version 2 report, not live monitoring data. The report separates health severity from assessment completeness. Consumers should inspect both `status` and `assessment_complete`.
+
+```json
+{
+  "version": 2,
+  "context": {
+    "engine": "postgres",
+    "database": "app",
+    "host": "db.example.com",
+    "port": 5432,
+    "server_version": 160000,
+    "server_role": "primary",
+    "timestamp_utc": "2026-12-29T20:00:00+00:00",
+    "execution_duration_ms": 850
+  },
+  "status": "WARNING",
+  "assessment_complete": true,
+  "checks": {
+    "queries": "completed",
+    "indexes": "completed",
+    "bloat": "completed",
+    "replication": "completed"
+  },
+  "summary": {
+    "checks_total": 4,
+    "checks_completed": 4,
+    "checks_partial": 0,
+    "checks_skipped": 0,
+    "critical": 0,
+    "warning": 1,
+    "info": 1,
+    "skipped": 0
+  },
+  "findings": [
+    {
+      "engine": "postgres",
+      "check": "queries",
+      "severity": "WARNING",
+      "object": "345678901",
+      "message": "mean 659 ms over 10 calls: query 345678901",
+      "values": {
+        "mean_ms": 659,
+        "total_ms": 6590,
+        "calls": 10
+      },
+      "next_step": "Look at its plan with EXPLAIN and typical values. EXPLAIN ANALYZE shows real times, but runs the statement."
+    },
+    {
+      "engine": "postgres",
+      "check": "replication",
+      "severity": "INFO",
+      "object": "",
+      "message": "no replicas connected; expected topology is unknown",
+      "values": {
+        "connection_state": "unknown"
+      },
+      "next_step": ""
+    }
+  ]
+}
+```
 
 ## Thresholds
 
@@ -179,7 +280,11 @@ Version 1 consumers must update their schema expectations.
 - Reports are read-only observations, not instructions to run maintenance
   automatically. Review operational impacts and privileges first.
 
-## Run the tests
+## Testing and CI
+
+[GitHub Actions](https://github.com/LuisSFGH/DBHealth/actions/workflows/tests.yml) runs the PostgreSQL integration suite against PostgreSQL 16 on Python 3.11, 3.12 and 3.13, plus a dependency audit. Other PostgreSQL versions supported by the code are not yet exercised by this CI matrix.
+
+### Run the tests locally
 
 The tests start their own temporary PostgreSQL servers, so they need the server
 programs and the standard extensions (`postgresql` and `postgresql-contrib`),
@@ -191,3 +296,24 @@ and a user that is not root.
 ```
 
 The programs are found with `pg_config --bindir`; set `PG_BINDIR` to use others.
+
+## Roadmap
+
+The following are directions for future development, not features available in the current release or committed delivery dates.
+
+- Expand PostgreSQL checks for blocking sessions, long-running transactions, transaction ID wraparound, vacuum effectiveness and replication slot retention.
+- Validate additional supported PostgreSQL versions in CI.
+- Add historical index observations, multi-server assessments and optional reporting integrations.
+- Add database-specific engines for Oracle, MySQL and SQL Server while retaining shared finding and report models.
+
+Additional database platforms and exporters may be considered after the core framework is validated.
+
+## Contributing
+
+Contributions, bug reports and proposals are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow, test requirements and reporting expectations.
+
+See [CHANGELOG.md](CHANGELOG.md) for notable changes and compatibility notes.
+
+## License
+
+DBHealth is licensed under the [MIT License](LICENSE).

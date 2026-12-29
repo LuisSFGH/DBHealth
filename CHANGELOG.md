@@ -1,0 +1,31 @@
+# Changelog
+
+Notable changes are documented here. Version 0.2.0 introduces intentional compatibility changes for automation consumers.
+
+## 0.2.0 — 2026-12-29
+
+### Added
+
+- Incomplete-assessment exit code 4 and per-check coverage.
+- JSON report version 2 with assessment status, completeness, context, summary counts and execution duration.
+- Configurable connection and lock timeouts; expected-replica detection on primaries.
+- Regression tests and GitHub Actions CI for Python 3.11–3.13 with PostgreSQL 16, plus a dependency audit.
+
+### Changed
+
+- Query text is excluded by default and must be requested with `--show-query-text`. Opt-in scrubbing is best-effort.
+- Critical queries are prioritized before report limits.
+- Unused indexes are reported as INFO-level candidates; database-wide statistics age is not proof of individual index observation history.
+- Replication reporting distinguishes recent replay latency, WAL backlog, replay age and unknown or disconnected status.
+- Exact bloat results separate dead tuples, raw free space and fillfactor-adjusted estimated excess free space. Incomplete column statistics no longer produce an estimate.
+- Threshold configuration rejects invalid types, non-finite values, out-of-range percentages and inconsistent warning/critical ordering.
+- Sessions use a restricted catalog search path. Exact table names must be schema-qualified.
+
+### Compatibility
+
+Consumers of JSON version 1 and scripts relying on the previous exit code, query text default, index severity or standby latency behavior must update their assumptions.
+
+## 0.1.0 — 2026-12-29
+
+- Initial PostgreSQL health checks for slow queries, unused indexes, table bloat and replication.
+- Read-only sessions, statement and lock timeouts, configurable thresholds, text/JSON output and PostgreSQL integration fixtures.
