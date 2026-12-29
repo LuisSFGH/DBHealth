@@ -65,7 +65,8 @@ indexes. Reports how long statistics have been collected. Under 30 days, or if
 the reset date is unknown, the finding is INFO instead of WARNING. Every finding
 says to check the replicas too, because each server counts its own scans.
 
-**Table bloat.** The default is an estimate and is labelled as one.
+**Table bloat.** The default is an estimate and is labelled as one. TOAST storage
+is estimated separately, from its number of chunks and pages in `pg_class`.
 `--exact schema.table` measures one table with `pgstattuple`, which reads the
 whole table; it is SKIPPED if that extension is missing.
 

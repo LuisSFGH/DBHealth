@@ -3,6 +3,7 @@ import pytest
 from dbhealth.core.findings import Severity
 from dbhealth.core.thresholds import Thresholds
 from dbhealth.core.units import MB
+from dbhealth.engines.postgres import bloat
 from dbhealth.engines.postgres.bloat import check, check_exact, severity_for
 from dbhealth.engines.postgres.connection import connect
 from dbhealth.engines.postgres.runner import CheckSkipped
@@ -164,6 +165,7 @@ def test_partial_column_access_does_not_create_bloat_estimate(admin, monitor_dsn
     ("name text, a bigint, code text, b bigint",
      "repeat('x', i % 40), i, repeat('y', i % 9), i"),
     ("a bool, body text, b bigint", "true, repeat('x', 150 + i % 50), i"),
+    ("id int, body text", "i, repeat('x', 1700)"),
 ])
 def test_estimate_agrees_with_measurement_on_a_fresh_table(admin, schema, primary_dsn, columns, values):
     admin.execute(f"create table fresh ({columns}) with (autovacuum_enabled = off)")
@@ -173,3 +175,93 @@ def test_estimate_agrees_with_measurement_on_a_fresh_table(admin, schema, primar
     estimated = [x.values["bloat_pct"] for x in check_as(primary_dsn, everything)]
     [measured] = exact_as(primary_dsn, f"{schema}.fresh")
     assert max(estimated, default=0) == pytest.approx(measured.values["bloat_pct"], abs=4)
+
+
+def create_large_rows(admin, table):
+    """Rows of 4,200 bytes that stay in the table, so that a page holds one."""
+    admin.execute(f"create table {table} (id int, body text) with (autovacuum_enabled = off)")
+    admin.execute(f"alter table {table} alter body set storage plain")
+    admin.execute(f"insert into {table} select i, repeat('x', 4200) from generate_series(1, 1000) i")
+    admin.execute(f"analyze {table}")
+
+
+def test_rows_that_fill_a_page_alone_are_not_bloat(admin, schema, primary_dsn):
+    create_large_rows(admin, "vectors")
+    assert check_as(primary_dsn) == []
+    [found] = exact_as(primary_dsn, f"{schema}.vectors")
+    assert found.severity == INFO and found.values["bloat_pct"] < 5
+
+
+def test_deleted_large_rows_are_bloat(admin, schema, primary_dsn):
+    create_large_rows(admin, "vectors")
+    admin.execute("delete from vectors where id % 2 = 0")
+    admin.execute("vacuum analyze vectors")
+    [estimated] = check_as(primary_dsn)
+    [measured] = exact_as(primary_dsn, f"{schema}.vectors")
+    assert estimated.values["bloat_pct"] == pytest.approx(50, abs=3)
+    assert measured.values["bloat_pct"] == pytest.approx(50, abs=3)
+
+
+def create_toasted(admin, table, size=8000, rows=2000):
+    admin.execute(f"create table {table} (id int, body text)"
+                  " with (autovacuum_enabled = off, toast.autovacuum_enabled = off)")
+    admin.execute(f"alter table {table} alter body set storage external")
+    admin.execute(f"insert into {table} select i, repeat('x', {size}) from generate_series(1, {rows}) i")
+
+
+@pytest.mark.parametrize("login", ["primary_dsn", "monitor_dsn"])
+def test_bloat_in_toast_is_found(admin, schema, request, login):
+    create_toasted(admin, "documents")
+    admin.execute("delete from documents where id % 10 <> 0")
+    admin.execute("vacuum analyze documents")
+    found = [x for x in check_as(request.getfixturevalue(login)) if x.severity != SKIPPED]
+    [toast] = found
+    assert toast.object == f"{schema}.documents" and toast.severity == CRITICAL
+    assert toast.values["storage"] == "toast" and 80 <= toast.values["bloat_pct"] <= 91
+    assert toast.values["size_bytes"] > 15 * MB
+    assert "TOAST" in toast.message and "at least" in toast.message
+
+
+@pytest.mark.parametrize("size", [2100, 3300, 5000, 8000, 20000])
+def test_fresh_toast_is_never_called_bloated(admin, schema, primary_dsn, size):
+    create_toasted(admin, "documents", size)
+    admin.execute("vacuum analyze documents")
+    everything = Thresholds(bloat_warning_pct=0, bloat_warning_mb=0)
+    assert [x for x in check_as(primary_dsn, everything) if x.values["storage"] == "toast"] == []
+
+
+def test_exact_measures_toast_too(admin, schema, monitor_dsn):
+    create_toasted(admin, "documents")
+    admin.execute("delete from documents where id % 10 <> 0")
+    admin.execute("vacuum documents")
+    main, toast = exact_as(monitor_dsn, f"{schema}.documents")
+    assert (main.values["storage"], toast.values["storage"]) == ("main", "toast")
+    assert toast.severity == CRITICAL and toast.values["bloat_pct"] == pytest.approx(90, abs=3)
+    assert toast.object == main.object and "TOAST" in toast.message
+
+
+def test_exact_keeps_the_table_when_toast_takes_too_long(admin, schema, primary_dsn, monkeypatch):
+    create_toasted(admin, "documents", rows=10)
+    measure = bloat._measure
+
+    def slow_for_toast(conn, function, oid):
+        if conn.execute("select relkind = 't' as toast from pg_class where oid = %s", (oid,)).fetchone()["toast"]:
+            conn.execute("select pg_sleep(3)")
+        return measure(conn, function, oid)
+
+    monkeypatch.setattr(bloat, "_measure", slow_for_toast)
+    with connect(primary_dsn, timeout_seconds=1) as conn, conn.read_only_transaction():
+        main, toast = check_exact(conn, SMALL, f"{schema}.documents")
+    assert main.severity == INFO
+    assert toast.severity == SKIPPED and "--timeout" in toast.next_step
+
+
+def test_large_toast_that_was_never_vacuumed_is_not_called_healthy(admin, primary_dsn):
+    create_toasted(admin, "documents")
+    create_toasted(admin, "small", rows=10)
+    admin.execute("analyze documents")
+    admin.execute("analyze small")
+    admin.execute("select pg_stat_force_next_flush()")
+    [found] = check_as(primary_dsn)
+    assert found.severity == SKIPPED and found.values["tables"] == 1
+    assert "TOAST" in found.message and "VACUUM" in found.next_step
