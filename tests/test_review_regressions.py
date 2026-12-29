@@ -2,6 +2,7 @@
 import json
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 from dbhealth.core.findings import Finding, Severity, exit_code
@@ -15,7 +16,8 @@ T = Thresholds()
 class ReviewRegressions(unittest.TestCase):
     def test_sql_hidden_without_opt_in(self):
         row = {"queryid": "42", "query": "select 'synthetic-secret'", "mean_ms": 900,
-               "total_ms": 9000, "calls": 10}
+               "total_ms": 9000, "calls": 10, "reset_command": None,
+               "stats_reset": datetime(2026, 10, 1, tzinfo=timezone.utc)}
         finding = queries.evaluate(row, T)
         self.assertNotIn("query", finding.values)
         self.assertNotIn("synthetic-secret", render_json([finding]))
