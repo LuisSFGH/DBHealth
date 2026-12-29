@@ -4,7 +4,7 @@ DBHealth welcomes improvements to database diagnostics, reporting, tests and doc
 
 ## Development setup
 
-Use Python 3.11 or later and install PostgreSQL server binaries and contrib extensions. The integration tests start disposable local PostgreSQL instances; run them as a non-root user. PostgreSQL 16 is the current CI test version.
+Use Python 3.11 or later and install PostgreSQL server binaries and contrib extensions. The integration tests start disposable local PostgreSQL instances; run them as a non-root user. CI tests PostgreSQL 14 to 18.
 
 ```bash
 git clone https://github.com/LuisSFGH/DBHealth.git
