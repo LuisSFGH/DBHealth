@@ -8,8 +8,11 @@ Notable changes are documented here. Version 0.2.0 introduces intentional compat
 
 - Slow query findings say since when the calls were counted (`stats_since` in JSON) and give the command that resets the statistics of that one query, so that a query already fixed can be cleared.
 
+- The bloat check covers TOAST storage, where PostgreSQL keeps large values. The estimate needs no SELECT privilege and is a lower limit. `--exact` measures it too, as a second finding. Bloat findings say which part they describe (`storage` in JSON: `main` or `toast`).
+
 ### Fixed
 
+- Tables with very large rows are no longer reported as bloated because a page has no room for one more row, both in the estimate and with `--exact`.
 - `--show-query-text` no longer shows values that follow a string ending in a backslash, a quoted name containing a quote, or a nested comment. Where the end of a value is unclear, the rest of the statement is hidden.
 - The slow query check says how to update a `pg_stat_statements` extension older than 1.9, which upgraded servers can still have, instead of failing on a missing column.
 - Read-only mode, search path and timeouts now last for one transaction per check. Before, they stayed on the server connection and reached other applications behind a pooler in transaction mode, such as PgBouncer.

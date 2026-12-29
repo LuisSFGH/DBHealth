@@ -12,6 +12,9 @@ from dbhealth.engines.postgres.runner import CheckSkipped
 
 # Values up to this size, header included, are stored without alignment.
 SHORT_VALUE = 127
+# PostgreSQL cuts large values into chunks sized so that this many fill a page.
+TOAST_CHUNKS_PER_PAGE = 4
+PAGE_HEADER = 24
 
 # Everything here comes from statistics, so it reads no table and waits for no lock.
 #
@@ -53,9 +56,24 @@ left join columns c on c.oid = t.oid
 order by size_bytes desc, name
 """
 
+# Large values are kept apart, in the TOAST table of their table. pg_class shows
+# its number of chunks and pages to every login. VACUUM updates them, ANALYZE does
+# not; the activity counters show whether one that was never vacuumed holds much.
+TOAST = """
+select format('%I.%I', n.nspname, c.relname) as name, t.reltuples as chunks, t.relpages,
+       current_setting('block_size')::int as block_size,
+       t.relpages::bigint * current_setting('block_size')::int as size_bytes,
+       pg_stat_get_live_tuples(t.oid) + pg_stat_get_dead_tuples(t.oid) as counted_chunks
+from pg_class c
+join pg_namespace n on n.oid = c.relnamespace
+join pg_class t on t.oid = c.reltoastrelid
+where c.relkind = 'r' and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
+order by size_bytes desc, name
+"""
+
 # Not to_regclass: it needs USAGE on the schema, which pg_monitor does not give.
 FIND_TABLE = """
-select c.oid, format('%%I.%%I', n.nspname, c.relname) as name,
+select c.oid, c.reltoastrelid as toast_oid, format('%%I.%%I', n.nspname, c.relname) as name,
        coalesce((select option_value::int from pg_options_to_table(c.reloptions)
                  where option_name = 'fillfactor'), 100) as fillfactor
 from pg_class c
@@ -77,7 +95,8 @@ where e.extname = 'pgstattuple'
 """
 
 MEASURE = sql.SQL("""
-select table_len as size_bytes, dead_tuple_percent, free_percent
+select table_len as size_bytes, tuple_count, tuple_len, dead_tuple_percent, free_percent,
+       current_setting('block_size')::int as block_size
 from {pgstattuple}(%(oid)s::oid::regclass)
 """)
 
@@ -96,7 +115,41 @@ def check(conn: psycopg.Connection, thresholds: Thresholds) -> list[Finding]:
     rows = conn.execute(ESTIMATE).fetchall()
     for row in rows:
         row["bloat_pct"] = estimated_pct(row) if row["has_statistics"] else None
-    return evaluate(rows, thresholds)
+    findings = evaluate_toast(conn.execute(TOAST).fetchall(), thresholds)
+    try:
+        return evaluate(rows, thresholds) + findings
+    except CheckSkipped as skipped:
+        if not findings:
+            raise
+        return [_skipped(skipped.reason, skipped.next_step), *findings]
+
+
+def evaluate_toast(rows: list[dict], thresholds: Thresholds) -> list[Finding]:
+    findings = []
+    unknown = []
+    for row in rows:
+        if row["chunks"] < 0:
+            size_mb = row["counted_chunks"] / TOAST_CHUNKS_PER_PAGE * row["block_size"] / MB
+            if size_mb > thresholds.bloat_warning_mb:
+                unknown.append(row)
+            continue
+        if row["relpages"] == 0:
+            continue
+        # The last chunk of a value is smaller, so the pages needed are at most this
+        # many, and the bloat is at least what is left.
+        needed = math.ceil(row["chunks"] / TOAST_CHUNKS_PER_PAGE)
+        row["bloat_pct"] = max(0.0, 100 * (1 - needed / row["relpages"]))
+        severity = severity_for(row["bloat_pct"], row["size_bytes"], thresholds)
+        if severity is not None:
+            findings.append(_finding(
+                row, severity, "at least {:.0f}% estimated", REDUCE_STEP, storage="toast"
+            ))
+    if unknown:
+        findings.append(_not_checked(
+            unknown, "their TOAST storage has no statistics yet",
+            "Run VACUUM on these tables. ANALYZE and VACUUM FULL do not collect these statistics.",
+        ))
+    return findings
 
 
 def estimated_pct(row: dict) -> float:
@@ -104,10 +157,18 @@ def estimated_pct(row: dict) -> float:
     if row["relpages"] == 0:
         return 0.0
     columns = zip(row["null_fracs"], row["widths"], row["lengths"], row["alignments"])
-    # A page loses 24 bytes to its own header.
-    usable = (row["block_size"] - 24) * row["fillfactor_setting"] / 100
-    needed = math.ceil(row["reltuples"] * row_bytes(list(columns)) / usable)
+    needed = pages_needed(
+        row["reltuples"], row_bytes(list(columns)), row["block_size"], row["fillfactor_setting"]
+    )
     return max(0.0, 100 * (1 - needed / row["relpages"]))
+
+
+def pages_needed(rows: float, row_size: float, block_size: int, fillfactor: int = 100) -> int:
+    """Rows are not split over pages, so space too small for one more is not bloat."""
+    usable = (block_size - PAGE_HEADER) * fillfactor / 100
+    # The small addition is for sizes that fit exactly but come out a little larger.
+    per_page = max(1, math.floor(usable / row_size + 1e-6))
+    return math.ceil(rows / per_page)
 
 
 def row_bytes(columns: list[tuple[float, int, int, int]]) -> float:
@@ -142,7 +203,7 @@ def row_bytes(columns: list[tuple[float, int, int, int]]) -> float:
     return 4 + header + data  # 4 for the page's item list
 
 
-def _padded(size: int) -> int:
+def _padded(size: float) -> int:
     return math.ceil(size / 8) * 8
 
 
@@ -174,7 +235,7 @@ def evaluate(rows: list[dict], thresholds: Thresholds) -> list[Finding]:
 
 
 def check_exact(conn: psycopg.Connection, thresholds: Thresholds, table: str) -> list[Finding]:
-    """Measure one table with pgstattuple, which reads all of it."""
+    """Measure one table and its TOAST storage with pgstattuple, which reads all of both."""
     extension = conn.execute(EXTENSION_SCHEMA).fetchone()
     if extension is None:
         raise CheckSkipped(
@@ -190,17 +251,48 @@ def check_exact(conn: psycopg.Connection, thresholds: Thresholds, table: str) ->
             'Give SCHEMA.TABLE, with double quotes around names such as "Order Items". '
             "For a partitioned table, name one partition.",
         )
-    statement = MEASURE.format(pgstattuple=sql.Identifier(extension["schema"], "pgstattuple"))
-    row = conn.execute(statement, {"oid": found["oid"]}).fetchone() | {
-        "name": found["name"], "fillfactor": found["fillfactor"]
-    }
-    row["excess_free_pct"] = excess_free_pct(row["free_percent"], row["fillfactor"])
-    row["bloat_pct"] = min(100.0, row["dead_tuple_percent"] + row["excess_free_pct"])
+    function = sql.Identifier(extension["schema"], "pgstattuple")
+    main = _measure(conn, function, found["oid"])
+    findings = [_measured(main, found["name"], found["fillfactor"], "main", thresholds)]
+    if found["toast_oid"]:
+        try:
+            with conn.transaction():  # a savepoint: running out of time keeps the first result
+                toast = _measure(conn, function, found["toast_oid"])
+        except psycopg.errors.QueryCanceled:
+            findings.append(_skipped(
+                f"{found['name']}: its TOAST storage took too long to measure",
+                "Allow more time with --timeout SECONDS.",
+            ))
+        else:
+            if toast["size_bytes"] > 0:
+                findings.append(_measured(toast, found["name"], 100, "toast", thresholds))
+    return findings
+
+
+def _measure(conn: psycopg.Connection, function: sql.Identifier, oid: int) -> dict:
+    return conn.execute(MEASURE.format(pgstattuple=function), {"oid": oid}).fetchone()
+
+
+def _measured(
+    row: dict, name: str, fillfactor: int, storage: str, thresholds: Thresholds
+) -> Finding:
+    row = row | {"name": name, "fillfactor": fillfactor}
+    row["excess_free_pct"] = excess_free_pct(row["free_percent"], fillfactor)
+    row["bloat_pct"] = min(row["dead_tuple_percent"] + row["excess_free_pct"], _unneeded_pct(row))
     severity = severity_for(row["bloat_pct"], row["size_bytes"], thresholds)
-    return [_finding(
+    return _finding(
         row, severity or Severity.INFO, "{:.0f}% measured (adjusted estimate)",
-        REDUCE_STEP if severity else ""
-    )]
+        REDUCE_STEP if severity else "", storage=storage,
+    )
+
+
+def _unneeded_pct(row: dict) -> float:
+    """Share of the pages that would go if the live rows were packed again."""
+    if row["tuple_count"] == 0 or row["size_bytes"] == 0:
+        return 100.0
+    row_size = 4 + _padded(row["tuple_len"] / row["tuple_count"])
+    needed = pages_needed(row["tuple_count"], row_size, row["block_size"], row["fillfactor"])
+    return max(0.0, 100 * (1 - needed * row["block_size"] / row["size_bytes"]))
 
 
 def excess_free_pct(free_pct: float, fillfactor: int) -> float:
@@ -218,9 +310,12 @@ def severity_for(pct: float, size_bytes: int, thresholds: Thresholds) -> Severit
     return None
 
 
-def _finding(row: dict, severity: Severity, share: str, next_step: str) -> Finding:
+def _finding(row: dict, severity: Severity, share: str, next_step: str,
+             *, storage: str = "main") -> Finding:
     values = {"bloat_pct": round(row["bloat_pct"], 1), "size_bytes": row["size_bytes"],
+              "storage": storage,
               "method": "pgstattuple_adjusted" if "fillfactor" in row else "statistics_estimate"}
+    part = " TOAST storage" if storage == "toast" else ""
     if "fillfactor" in row:
         values.update({
             "fillfactor": row["fillfactor"],
@@ -234,7 +329,7 @@ def _finding(row: dict, severity: Severity, share: str, next_step: str) -> Findi
         severity=severity,
         object=row["name"],
         message=(
-            f"{row['name']}: {share.format(row['bloat_pct'])}, {format_size(row['size_bytes'])}"
+            f"{row['name']}{part}: {share.format(row['bloat_pct'])}, {format_size(row['size_bytes'])}"
         ),
         values=values,
         next_step=next_step,
@@ -251,3 +346,7 @@ def _not_checked(rows: list[dict], reason: str, next_step: str) -> Finding:
         values={"tables": len(rows)},
         next_step=next_step,
     )
+
+
+def _skipped(reason: str, next_step: str) -> Finding:
+    return Finding("postgres", "bloat", Severity.SKIPPED, "", reason, {}, next_step)

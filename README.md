@@ -142,7 +142,7 @@ variables apply.
 |---|---|
 | `--dsn TEXT` | Connection string, for example `service=lab` |
 | `--config FILE` | TOML file with thresholds |
-| `--exact SCHEMA.TABLE` | Measure the bloat of one table instead of estimating all of them. It reads the whole table. Quote names when needed: `'sales."Order Items"'` |
+| `--exact SCHEMA.TABLE` | Measure the bloat of one table and its TOAST storage instead of estimating all tables. It reads all of both, so large ones may need a longer `--timeout`. Quote names when needed: `'sales."Order Items"'` |
 | `--timeout SECONDS` | Longest time one statement may run (default 10) |
 | `--connect-timeout SECONDS` | Initial connection timeout per host (default 5, minimum 2) |
 | `--lock-timeout SECONDS` | Longest time to wait for a lock (default 1) |
@@ -271,6 +271,10 @@ Version 1 consumers must update their schema expectations.
   reset or when an index was created. Candidates are INFO until independent
   historical observations establish adequate coverage. Check all replicas
   before dropping an index. DBHealth does not persist index observation history.
+- TOAST storage, where PostgreSQL keeps large values, is reported separately from
+  its table. The estimate is a lower limit, so real bloat can be higher. It uses
+  statistics that only plain VACUUM collects, and it works without SELECT
+  privileges. Large TOAST storage without them is listed as not checked.
 - Bloat estimates are approximate and rely on complete statistics and the last
   ANALYZE. The pgstattuple path reports dead tuples, raw free space, configured
   fillfactor, and an adjusted excess-free-space estimate; the adjustment is
