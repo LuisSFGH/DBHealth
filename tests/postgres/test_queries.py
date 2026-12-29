@@ -23,7 +23,7 @@ def run_slowly(admin):
 
 def check_as(dsn, **thresholds):
     with connect(dsn) as conn:
-        return check(conn, Thresholds(**thresholds))
+        return check(conn, Thresholds(**thresholds), show_query_text=True)
 
 
 def test_reports_slow_query(run_slowly, monitor_dsn):
@@ -108,3 +108,21 @@ def test_extension_in_another_schema(admin, run_slowly, monitor_dsn):
     finally:
         admin.execute("alter extension pg_stat_statements set schema public")
         admin.execute("drop schema extensions")
+
+
+def test_default_query_report_excludes_sql(run_slowly, monitor_dsn):
+    run_slowly(SLEEP)
+    with connect(monitor_dsn) as conn:
+        [finding] = check(conn, Thresholds(query_warning_ms=50, query_min_calls=3))
+    assert "pg_sleep" not in finding.message
+    assert "query" not in finding.values
+    assert finding.object
+
+
+def test_limit_prefers_critical_over_total_runtime(run_slowly, monitor_dsn):
+    for _ in range(5):
+        run_slowly("select pg_sleep(0.04)")
+    run_slowly("select pg_sleep(0.15), 'critical'")
+    [finding] = check_as(monitor_dsn, query_warning_ms=20, query_critical_ms=100,
+                         query_min_calls=3, query_limit=1)
+    assert finding.severity == Severity.CRITICAL

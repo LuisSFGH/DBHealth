@@ -2,6 +2,8 @@
 
 import re
 import sys
+from datetime import datetime, timezone
+from time import monotonic
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
@@ -62,7 +64,7 @@ def check() -> None:
     """Check a database and report what needs attention.
 
     Exit codes: 0 nothing worse than INFO, 1 WARNING, 2 CRITICAL,
-    3 the checks could not run.
+    3 the checks could not run, 4 incomplete (unless WARNING/CRITICAL).
     """
 
 
@@ -76,8 +78,18 @@ def check() -> None:
               "instead of estimating every table.")
 @click.option("--timeout", type=click.IntRange(1, 86400), default=10, show_default=True,
               metavar="SECONDS", help="Longest time one statement may run.")
+@click.option("--connect-timeout", type=click.IntRange(2, 86400), default=5,
+              show_default=True, metavar="SECONDS", help="Connection timeout per host.")
+@click.option("--lock-timeout", type=click.IntRange(1, 86400), default=1,
+              show_default=True, metavar="SECONDS", help="Longest time to wait for a lock.")
+@click.option("--show-query-text", is_flag=True,
+              help="Include best-effort scrubbed SQL text; may reveal sensitive information.")
+@click.option("--expected-replica", "expected_replicas", multiple=True,
+              help="Expected application_name on a primary; repeat for each replica.")
 @click.option("--json", "as_json", is_flag=True, help="Print JSON instead of text.")
-def postgres(dsn: str, config: Path | None, exact: str | None, timeout: int, as_json: bool) -> None:
+def postgres(dsn: str, config: Path | None, exact: str | None, timeout: int,
+             connect_timeout: int, lock_timeout: int, show_query_text: bool,
+             expected_replicas: tuple[str, ...], as_json: bool) -> None:
     """Slow queries, unused indexes, table bloat and replication lag."""
     try:
         thresholds = load_thresholds(config)
@@ -87,24 +99,48 @@ def postgres(dsn: str, config: Path | None, exact: str | None, timeout: int, as_
         _stop(str(error))
 
     checks = dict(CHECKS)
+    if show_query_text:
+        click.echo("Warning: query text may contain sensitive information; protect the report.", err=True)
+        checks["queries"] = partial(checks["queries"], show_query_text=True)
+    if expected_replicas:
+        checks["replication"] = partial(checks["replication"], expected_replicas=expected_replicas)
     if exact is not None:
         checks["bloat"] = partial(bloat.check_exact, table=exact)
 
-    with _connect(dsn, timeout) as conn:
-        findings = run_checks(conn, thresholds, checks)
+    started = datetime.now(timezone.utc)
+    start_time = monotonic()
+    coverage: dict[str, str] = {}
+    with _connect(dsn, timeout, connect_timeout, lock_timeout) as conn:
+        try:
+            role = "standby" if conn.execute(
+                "select pg_is_in_recovery() as standby"
+            ).fetchone()["standby"] else "primary"
+        except psycopg.Error:
+            role = "unknown"
+        context = {
+            "engine": "postgres",
+            "database": conn.info.dbname,
+            "host": conn.info.host,
+            "port": conn.info.port,
+            "server_version": conn.info.server_version,
+            "server_role": role,
+            "timestamp_utc": started.isoformat(),
+        }
+        findings = run_checks(conn, thresholds, checks, coverage=coverage)
         connection_lost = conn.closed
     if connection_lost:
         _stop("the connection was lost during the checks")
-
-    click.echo(render_json(findings) if as_json else render_text(findings))
+    context["execution_duration_ms"] = round((monotonic() - start_time) * 1000)
+    click.echo(render_json(findings, context=context, coverage=coverage)
+               if as_json else render_text(findings, coverage))
     sys.exit(exit_code(findings))
 
 
-def _connect(dsn: str, timeout: int) -> psycopg.Connection:
+def _connect(dsn: str, timeout: int, connect_timeout: int, lock_timeout: int) -> psycopg.Connection:
     if dsn.startswith(("postgres://", "postgresql://")) and not _CLEAR_URL.fullmatch(dsn):
         _stop_malformed()
     try:
-        return connect(dsn, timeout)
+        return connect(dsn, timeout, connect_timeout, lock_timeout)
     except UnsupportedServer as error:
         _stop(str(error))
     except psycopg.ProgrammingError:

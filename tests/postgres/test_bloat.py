@@ -8,6 +8,7 @@ from dbhealth.engines.postgres.connection import connect
 from dbhealth.engines.postgres.runner import CheckSkipped
 
 CRITICAL, WARNING, INFO = Severity.CRITICAL, Severity.WARNING, Severity.INFO
+SKIPPED = Severity.SKIPPED
 SMALL = Thresholds(bloat_warning_mb=1, bloat_critical_mb=1)
 
 
@@ -74,7 +75,7 @@ def test_unreadable_tables_are_counted(admin, schema, monitor_dsn):
     admin.execute("grant select on orders to monitor")
     bloated, hidden = check_as(monitor_dsn)
     assert bloated.object == f"{schema}.orders"
-    assert hidden.severity == INFO and hidden.values["tables"] == 1
+    assert hidden.severity == SKIPPED and hidden.values["tables"] == 1
     assert "pg_read_all_data" in hidden.next_step
 
 
@@ -83,7 +84,7 @@ def test_never_analyzed_tables_are_one_info(admin, primary_dsn, monitor_dsn):
     create(admin, "second")
     for dsn in (primary_dsn, monitor_dsn):
         [found] = check_as(dsn)
-        assert found.severity == INFO and found.values["tables"] == 2
+        assert found.severity == SKIPPED and found.values["tables"] == 2
         assert "ANALYZE" in found.next_step
 
 
@@ -92,7 +93,7 @@ def test_old_statistics_of_a_truncated_table_are_not_used(admin, primary_dsn):
     admin.execute("truncate orders")
     admin.execute("insert into orders select i, 'x' from generate_series(1, 20000) i")
     [found] = check_as(primary_dsn)
-    assert found.severity == INFO and found.values["tables"] == 1
+    assert found.severity == SKIPPED and found.values["tables"] == 1
 
 
 def test_database_with_nothing_to_report(admin, primary_dsn):
@@ -134,3 +135,20 @@ def test_exact_skipped_without_extension(bare_dsn):
     with pytest.raises(CheckSkipped) as exc:
         exact_as(bare_dsn, "public.orders")
     assert exc.value.reason == "pgstattuple not installed"
+
+
+def test_exact_excludes_intentional_fillfactor_reserve(admin, schema, monitor_dsn):
+    create(admin, "reserved", options=", fillfactor = 50")
+    [finding] = exact_as(monitor_dsn, f"{schema}.reserved")
+    assert finding.values["fillfactor"] == 50
+    assert finding.values["free_pct"] > 30
+    assert finding.values["bloat_pct"] < 10
+    assert finding.severity == INFO
+    assert finding.values["method"] == "pgstattuple_adjusted"
+
+
+def test_partial_column_access_does_not_create_bloat_estimate(admin, monitor_dsn):
+    create_bloated(admin, "partial_access")
+    admin.execute("grant select (id) on partial_access to monitor")
+    with pytest.raises(CheckSkipped):
+        check_as(monitor_dsn)

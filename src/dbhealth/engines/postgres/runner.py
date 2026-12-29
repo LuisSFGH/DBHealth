@@ -20,20 +20,30 @@ class CheckSkipped(Exception):
 
 
 def run_checks(
-    conn: psycopg.Connection, thresholds: Thresholds, checks: dict[str, Check]
+    conn: psycopg.Connection, thresholds: Thresholds, checks: dict[str, Check],
+    *, coverage: dict[str, str] | None = None,
 ) -> list[Finding]:
     findings = []
     for name, check in checks.items():
+        status = "completed"
         try:
-            findings += check(conn, thresholds)
+            result = check(conn, thresholds)
+            findings += result
+            if any(item.severity == Severity.SKIPPED for item in result):
+                status = "partial"
         except CheckSkipped as skipped:
+            status = "skipped"
             findings.append(_skipped(name, skipped.reason, skipped.next_step))
         except psycopg.errors.QueryCanceled as error:
+            status = "skipped"
             findings.append(
                 _skipped(name, _one_line(error), "Allow more time with --timeout SECONDS.")
             )
         except psycopg.Error as error:
+            status = "skipped"
             findings.append(_skipped(name, _one_line(error), ""))
+        if coverage is not None:
+            coverage[name] = status
     return findings
 
 

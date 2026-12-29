@@ -33,10 +33,12 @@ def sort_findings(findings: list[Finding]) -> list[Finding]:
 
 
 def exit_code(findings: list[Finding]) -> int:
-    """2 for any CRITICAL, 1 for any WARNING, otherwise 0."""
+    """2 for CRITICAL, 1 for WARNING, 4 for incomplete, otherwise 0."""
     severities = {finding.severity for finding in findings}
     if Severity.CRITICAL in severities:
         return 2
     if Severity.WARNING in severities:
         return 1
+    if Severity.SKIPPED in severities:
+        return 4
     return 0

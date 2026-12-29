@@ -11,22 +11,22 @@ PostgreSQL 14 and later is supported today. Planned: Oracle, MySQL, SQL Server.
 | Check | WARNING | CRITICAL |
 |---|---|---|
 | `queries`: slow queries, from `pg_stat_statements` | mean over 500 ms | mean over 5 s |
-| `indexes`: indexes never scanned | 0 scans, over 10 MB | never |
+| `indexes`: unused index candidates | never (INFO candidates only) | never |
 | `bloat`: space a table occupies but does not need | over 30% and 100 MB | over 60% and 1 GB |
-| `replication`: how far replicas are behind | over 30 s or 100 MB | over 300 s or 1 GB |
+| `replication`: primary recent replay latency or WAL backlog; standby local backlog | over 30 s or 100 MB | over 300 s or 1 GB |
 
 ```
 $ dbhealth check postgres --dsn service=lab
-WARNING   queries      mean 659 ms over 10 calls: select count(*), pg_sleep($1) from orders where note like $2
+WARNING   queries      mean 659 ms over 10 calls: query 345678901
           Look at its plan with EXPLAIN and typical values. EXPLAIN ANALYZE shows real times, but runs the statement.
 WARNING   bloat        public.orders: ~51% estimated, 142.0 MB
           Check that autovacuum keeps up with this table. VACUUM FULL or pg_repack gives the space back; VACUUM FULL blocks the table while it runs.
-WARNING   replication  replica1 is 9.2 s and 182.4 MB behind
+WARNING   replication  replica1 (streaming): 9.2 s recent replay latency and 182.4 MB WAL backlog/latency
           Look on the replica for paused replay, long queries that hold replay back, and slow disk or network.
 ```
 
 A check that cannot run is listed as `SKIPPED` with the reason, and the others
-still run.
+still run. An incomplete assessment is distinct from a healthy result.
 
 ## Install
 
@@ -51,15 +51,23 @@ GRANT pg_monitor TO dbhealth;
 
 Set its password with `\password dbhealth` in `psql`.
 
-The bloat estimate also needs to see column statistics, which PostgreSQL only
-shows for tables the login can read:
+The bloat estimate needs complete column statistics and table-level SELECT access.
+Prefer granting SELECT only on the tables you want to assess, using the
+appropriate schema USAGE privileges as needed. For example:
+
+```sql
+GRANT USAGE ON SCHEMA app TO dbhealth;
+GRANT SELECT ON app.orders TO dbhealth;
+```
+
+Alternatively, broad access is available (not recommended for sensitive production databases):
 
 ```sql
 GRANT pg_read_all_data TO dbhealth;  -- optional
 ```
 
 This grant lets the login read **the data in every table**, not only
-statistics. Without it the estimate is skipped, and everything else works,
+statistics. Without sufficient SELECT privileges or complete statistics, the applicable table estimates are skipped and the assessment is marked incomplete. Other checks still run,
 including `--exact`.
 
 Two checks use extensions that ship with PostgreSQL:
@@ -82,7 +90,11 @@ with a [password file](https://www.postgresql.org/docs/current/libpq-pgpass.html
 host=db.example.com
 dbname=app
 user=dbhealth
+sslmode=verify-full
+sslrootcert=/path/to/trusted-ca.pem
 ```
+
+For remote production connections, configure certificate verification using a trusted CA and matching server hostname. The CLI sets a trusted catalog search path rather than using application schemas; exact table names must be schema-qualified.
 
 Without `--dsn`, the usual `PGHOST`, `PGDATABASE`, `PGUSER` and similar
 variables apply.
@@ -95,6 +107,10 @@ variables apply.
 | `--config FILE` | TOML file with thresholds |
 | `--exact SCHEMA.TABLE` | Measure the bloat of one table instead of estimating all of them. It reads the whole table. Quote names when needed: `'sales."Order Items"'` |
 | `--timeout SECONDS` | Longest time one statement may run (default 10) |
+| `--connect-timeout SECONDS` | Initial connection timeout per host (default 5, minimum 2) |
+| `--lock-timeout SECONDS` | Longest time to wait for a lock (default 1) |
+| `--show-query-text` | Opt in to best-effort scrubbed SQL text; may still reveal sensitive information |
+| `--expected-replica NAME` | Expected primary-side application name; repeat to report missing replicas |
 | `--json` | Print the findings as JSON |
 
 ## Thresholds
@@ -105,9 +121,9 @@ Put the ones you want to change in a TOML file. These are the defaults:
 query_warning_ms = 500
 query_critical_ms = 5000
 query_min_calls = 10        # ignore statements called less often
-query_limit = 10            # show at most this many
+query_limit = 10            # maximum displayed queries; critical first (minimum 1)
 index_min_mb = 10
-index_min_stats_days = 30   # with a shorter history, INFO instead of WARNING
+index_min_stats_days = 30   # desired observation period; snapshot findings remain INFO
 bloat_warning_pct = 30
 bloat_warning_mb = 100
 bloat_critical_pct = 60
@@ -118,26 +134,50 @@ lag_critical_seconds = 300
 lag_critical_mb = 1024
 ```
 
+Settings must be finite and nonnegative, with integer counts, percentages
+between 0 and 100, and warning thresholds no higher than their critical
+counterparts.
+
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
-| 0 | Nothing worse than INFO. Skipped checks are still listed |
+| 0 | Completed assessment without warning or critical findings |
 | 1 | At least one WARNING |
 | 2 | At least one CRITICAL |
 | 3 | The tool could not run, for example no connection or a wrong option |
+| 4 | Incomplete assessment without warning or critical findings |
+
+WARNING and CRITICAL take precedence over incomplete status. Text reports
+indicate incomplete coverage; JSON version 2 exposes status, per-check coverage,
+summary counts, assessment completeness, and connection/execution context.
+Version 1 consumers must update their schema expectations.
 
 ## Good to know
 
-- Each server counts only its own index scans. Before dropping an index, run the
-  check on every replica too. PostgreSQL does not record when an index was
-  created, so a new one can look unused for as long as statistics go back.
-- The bloat estimate comes from statistics and is only as fresh as the last
-  `ANALYZE`.
-- A disconnected replica is not visible from the primary.
-- Query text is shown as `pg_stat_statements` keeps it, cut to 200 characters.
-  Values are normally replaced by `$1`, and passwords are hidden, but other
-  values in commands such as `CREATE ROLE` can appear.
+- Index statistics are snapshots, not proof of an index's age or uselessness.
+  The database-wide reset time does not reveal when an individual counter was
+  reset or when an index was created. Candidates are INFO until independent
+  historical observations establish adequate coverage. Check all replicas
+  before dropping an index. DBHealth does not persist index observation history.
+- Bloat estimates are approximate and rely on complete statistics and the last
+  ANALYZE. The pgstattuple path reports dead tuples, raw free space, configured
+  fillfactor, and an adjusted excess-free-space estimate; the adjustment is
+  not an exact measurement of reclaimable disk space.
+- On a primary, recent replay latency is distinct from WAL backlog. A zero
+  backlog with streaming status is not alerted on solely because historical
+  replay latency is high. Use repeated `--expected-replica NAME` options to
+  detect missing replicas; otherwise only observed connections can be assessed.
+- On a standby, the local receive/replay gap does not prove the upstream server
+  is caught up. Last replay age is context, not a measurement of current lag.
+  Missing upstream connectivity or unknown local backlog is incomplete.
+- Query text is excluded from reports and not requested from pg_stat_statements
+  by default. `--show-query-text` uses best-effort scrubbing, not a security
+  guarantee; SQL identifiers, values and comments may still contain sensitive
+  information. Do not publish or centrally retain such reports without suitable
+  access controls. Query IDs and numeric performance data are available without it.
+- Reports are read-only observations, not instructions to run maintenance
+  automatically. Review operational impacts and privileges first.
 
 ## Run the tests
 

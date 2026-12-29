@@ -73,8 +73,9 @@ def test_paused_replica_seen_from_primary(paused, monitor_dsn):
 
 def test_paused_replica_seen_from_standby(paused, standby_dsn):
     time.sleep(2)
-    [found] = check_as(standby_dsn, lag_warning_seconds=1)
-    assert found.severity == WARNING and found.values["lag_seconds"] > 1
+    [found] = check_as(standby_dsn, lag_warning_mb=1)
+    assert found.severity == WARNING and found.values["lag_bytes"] > MB
+    assert found.values["lag_seconds"] is None
     assert found.object == "this standby"
 
 
@@ -93,7 +94,7 @@ def test_healthy_replica_is_info(standby, monitor_dsn):
 def test_no_replicas_is_info():
     [found] = evaluate_primary([], Thresholds())
     assert found.severity == INFO
-    assert "no replicas" in found.message and "disconnected" in found.message
+    assert "no replicas" in found.message and "topology is unknown" in found.message
 
 
 def test_replicas_with_the_same_name_can_be_told_apart():
@@ -107,7 +108,7 @@ def test_replicas_with_the_same_name_can_be_told_apart():
 def test_standby_without_a_connection_to_a_primary_says_so():
     row = {"lag_seconds": 9000.0, "lag_bytes": 0, "receiving": False}
     [found] = evaluate_standby(row, Thresholds())
-    assert found.severity == INFO and "not receiving" in found.message
+    assert found.severity == Severity.SKIPPED and "not receiving" in found.message
 
 
 def test_skipped_when_the_login_cannot_see_lag(standby, primary_dsn, monitor_dsn):
@@ -130,5 +131,6 @@ def test_standby_that_never_streamed_is_not_called_caught_up(archive_standby_dsn
 def test_standby_restoring_from_archive_is_judged_by_time():
     row = {"lag_seconds": 9000.0, "lag_bytes": None, "receiving": False}
     [found] = evaluate_standby(row, Thresholds())
-    assert found.severity == CRITICAL
-    assert "9,000 s ago" in found.message and "idle" in found.message
+    assert found.severity == Severity.SKIPPED
+    assert found.values["last_replay_age_seconds"] == 9000.0
+    assert found.values["lag_seconds"] is None
