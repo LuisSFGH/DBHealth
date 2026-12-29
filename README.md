@@ -28,12 +28,12 @@ DBHealth does not automatically perform maintenance or replace continuous monito
 
 | Platform | Status |
 |---|---|
-| PostgreSQL 14+ | Implemented; PostgreSQL 16 is the version exercised in the current CI workflow |
+| PostgreSQL 14+ | Implemented; CI tests PostgreSQL 14, 15, 16, 17 and 18 |
 | Oracle | Planned, not implemented |
 | MySQL | Planned, not implemented |
 | SQL Server | Planned, not implemented |
 
-Python 3.11 or later is required; CI tests Python 3.11, 3.12 and 3.13 against PostgreSQL 16.
+Python 3.11 or later is required; CI tests Python 3.11, 3.12 and 3.13.
 
 ## What it checks
 
@@ -305,7 +305,7 @@ Version 1 consumers must update their schema expectations.
 
 ## Testing and CI
 
-[GitHub Actions](https://github.com/LuisSFGH/DBHealth/actions/workflows/tests.yml) runs the PostgreSQL integration suite against PostgreSQL 16 on Python 3.11, 3.12 and 3.13, plus a dependency audit. Other PostgreSQL versions supported by the code are not yet exercised by this CI matrix.
+[GitHub Actions](https://github.com/LuisSFGH/DBHealth/actions/workflows/tests.yml) runs the PostgreSQL integration suite against PostgreSQL 14 to 18 on Python 3.13, and against PostgreSQL 16 on Python 3.11 and 3.12 as well, plus a dependency audit.
 
 ### Run the tests locally
 
@@ -325,7 +325,6 @@ The programs are found with `pg_config --bindir`; set `PG_BINDIR` to use others.
 The following are directions for future development, not features available in the current release or committed delivery dates.
 
 - Expand PostgreSQL checks for blocking sessions, long-running transactions, transaction ID wraparound and vacuum effectiveness.
-- Validate additional supported PostgreSQL versions in CI.
 - Add historical index observations, multi-server assessments and optional reporting integrations.
 - Add database-specific engines for Oracle, MySQL and SQL Server while retaining shared finding and report models.
 

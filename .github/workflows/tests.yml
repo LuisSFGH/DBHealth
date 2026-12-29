@@ -7,22 +7,32 @@ permissions:
   contents: read
 jobs:
   postgres-tests:
+    name: PostgreSQL ${{ matrix.postgres }}, Python ${{ matrix.python }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.11', '3.12', '3.13']
+        # Every PostgreSQL version on one Python, every Python on one PostgreSQL.
+        postgres: ['14', '15', '16', '17', '18']
+        python: ['3.13']
+        include:
+          - {postgres: '16', python: '3.11'}
+          - {postgres: '16', python: '3.12'}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - name: Install PostgreSQL 16
+      - name: Install PostgreSQL ${{ matrix.postgres }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql-16 postgresql-contrib
-          echo "PG_BINDIR=/usr/lib/postgresql/16/bin" >> "$GITHUB_ENV"
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-${{ matrix.postgres }}
+          bindir=/usr/lib/postgresql/${{ matrix.postgres }}/bin
+          "$bindir/postgres" --version
+          echo "PG_BINDIR=$bindir" >> "$GITHUB_ENV"
       - name: Install dependencies
         run: python -m pip install -e '.[dev]'
       - name: Run unit and PostgreSQL integration tests
