@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg
@@ -16,6 +17,7 @@ from psycopg.conninfo import make_conninfo
 
 PRIMARY_PORT = 54329
 STANDBY_PORT = 54330
+PLAIN_PORT = 54331
 SUPERUSER = "dbhealth_admin"
 
 SETTINGS = """
@@ -39,9 +41,9 @@ def run(*command):
     return result.stdout
 
 
-def start(bindir, data, port):
+def start(bindir, data, port, *options):
     log = data.with_suffix(".log")
-    run(bindir / "pg_ctl", "start", "-w", "-D", data, "-l", log, "-o", f"-p {port}")
+    run(bindir / "pg_ctl", "start", "-w", "-D", data, "-l", log, "-o", " ".join([f"-p {port}", *options]))
 
 
 def stop(bindir, data):
@@ -65,19 +67,35 @@ def server_dir():
     shutil.rmtree(directory, ignore_errors=True)
 
 
-@pytest.fixture(scope="session")
-def bare_dsn(bindir, server_dir):
-    """Superuser on the primary, in a database without any extensions."""
-    data = server_dir / "primary"
+@contextmanager
+def new_server(bindir, server_dir, name, port, *options):
+    """Create and start a server; gives the superuser's DSN."""
+    data = server_dir / name
     run(bindir / "initdb", "-D", data, "-U", SUPERUSER, "-A", "trust", "-E", "UTF8", "--no-sync")
     with open(data / "postgresql.conf", "a") as file:
         file.write(SETTINGS.format(socket_dir=server_dir))
-    dsn = make_conninfo(host=str(server_dir), port=PRIMARY_PORT, user=SUPERUSER, dbname="postgres")
     try:
-        start(bindir, data, PRIMARY_PORT)
-        yield dsn
+        start(bindir, data, port, *options)
+        yield make_conninfo(host=str(server_dir), port=port, user=SUPERUSER, dbname="postgres")
     finally:
         stop(bindir, data)
+
+
+@pytest.fixture(scope="session")
+def bare_dsn(bindir, server_dir):
+    """Superuser on the primary, in a database without any extensions."""
+    with new_server(bindir, server_dir, "primary", PRIMARY_PORT) as dsn:
+        yield dsn
+
+
+@pytest.fixture(scope="session")
+def not_preloaded_dsn(bindir, server_dir):
+    """A server where pg_stat_statements was created but never preloaded."""
+    options = "-c shared_preload_libraries="
+    with new_server(bindir, server_dir, "plain", PLAIN_PORT, options) as dsn:
+        with psycopg.connect(dsn) as conn:
+            conn.execute("create extension pg_stat_statements")
+        yield dsn
 
 
 @pytest.fixture(scope="session")
