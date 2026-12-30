@@ -1,44 +1,15 @@
-name: DBHealth tests
+name: Temporary probe
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [probe/index-usage]
 permissions:
   contents: read
 jobs:
-  postgres-tests:
-    name: PostgreSQL ${{ matrix.postgres }}, Python ${{ matrix.python }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+  oracle-tests:
+    name: Oracle probe ${{ matrix.n }}
     strategy:
       fail-fast: false
-      matrix:
-        # Every PostgreSQL version on one Python, every Python on one PostgreSQL.
-        postgres: ['14', '15', '16', '17', '18']
-        python: ['3.13']
-        include:
-          - {postgres: '16', python: '3.11'}
-          - {postgres: '16', python: '3.12'}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - name: Install PostgreSQL ${{ matrix.postgres }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y postgresql-common
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-${{ matrix.postgres }}
-          bindir=/usr/lib/postgresql/${{ matrix.postgres }}/bin
-          "$bindir/postgres" --version
-          echo "PG_BINDIR=$bindir" >> "$GITHUB_ENV"
-      - name: Install dependencies
-        run: python -m pip install -e '.[dev]'
-      - name: Run unit and PostgreSQL integration tests
-        run: python -m pytest -q
-  oracle-tests:
-    name: Oracle AI Database Free, Python 3.13
+      matrix: {n: [1, 2, 3, 4, 5, 6]}
     runs-on: ubuntu-24.04
     timeout-minutes: 30  # Oracle writes down index usage every 15 minutes
     services:
@@ -63,14 +34,4 @@ jobs:
         env:
           DBHEALTH_TEST_ORACLE_HOST: localhost:1521
           DBHEALTH_TEST_ORACLE_SYS_PASSWORD: only-for-this-test
-        run: python -m pytest -q -rs tests/oracle
-  dependency-audit:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -m pip install '.[oracle]' pip-audit
-      - run: python -m pip_audit
+        run: python -m pytest -q -s tests/oracle/test_probe.py
