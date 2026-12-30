@@ -88,19 +88,23 @@ def test_only_indexes_that_nothing_depends_on_are_candidates(app, dsn, monitor):
 
 
 def test_an_index_in_use_is_not_a_candidate(app, dsn, monitor):
-    """Oracle writes down index usage only every 15 minutes, so this can take a while."""
+    """Oracle writes down index usage only every 15 minutes, so this can take a while.
+
+    The index is used all that time: usage is sampled, and 300 queries within a
+    fraction of a second were missed on 2 of 6 databases.
+    """
     execute(app, "create table orders (a number, b varchar2(100))")
     execute(app, "insert into orders select level, rpad('x', 100) from dual connect by level <= 20000")
     execute(app, "create index used_i on orders (a)")
     execute(app, "create index idle_i on orders (b)")
-    for number in range(300):  # usage is sampled, so once would not do
-        execute(app, "select /*+ index(o used_i) */ b from orders o where a = :a", {"a": number})
     deadline = time.monotonic() + 17 * 60
     while True:
+        for number in range(20):
+            execute(app, "select /*+ index(o used_i) */ b from orders o where a = :a", {"a": number})
         names = {x.object for x in run(dsn, monitor, "indexes", index_min_mb=0)}
         if "APP.USED_I" not in names or time.monotonic() > deadline:
             break
-        time.sleep(10)
+        time.sleep(5)
     assert names == {"APP.IDLE_I"}
 
 
