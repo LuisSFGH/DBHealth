@@ -87,7 +87,8 @@ see command lines. For an encrypted connection, use a `tcps://` address.
 | `--skip CHECK` | Leave out `queries`, `indexes`, `tablespaces` or `recovery` on purpose; repeat for more |
 | `--json` | Print the findings as JSON |
 
-Exit codes and JSON reports work [as for PostgreSQL](../README.md#exit-codes).
+Exit codes and JSON reports work the same for every engine; see
+[exit codes](../README.md#exit-codes) and [JSON reports](../README.md#json-reports).
 
 ## Good to know
 
