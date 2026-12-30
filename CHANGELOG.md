@@ -2,6 +2,17 @@
 
 Notable changes are documented here. Each version lists the changes that scripts and other consumers of its output need to know about under Compatibility.
 
+## Unreleased
+
+### Added
+
+- `dbhealth check oracle`: slow SQL, unused index candidates, full tablespaces and a full recovery area. It is tested on Oracle AI Database 26ai Free and reads no view that needs the Diagnostics or Tuning Pack. Install it with the `oracle` extra; see `docs/oracle.md`.
+- Settings `tablespace_warning_pct`, `tablespace_critical_pct`, `recovery_warning_pct` and `recovery_critical_pct`, for Oracle only.
+
+### Compatibility
+
+- Nothing changes for PostgreSQL. JSON reports from Oracle use the same version 2 format, with `oracle` as the engine and their own four checks.
+
 ## 0.3.0 — 2026-12-29
 
 ### Added

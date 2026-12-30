@@ -6,7 +6,7 @@
 
 **Read-only database health assessments for database administrators, data engineers, SREs and platform engineers.**
 
-DBHealth is an open-source Python command-line tool for identifying database performance problems, operational risks and maintenance candidates. It starts with PostgreSQL and separates database-specific checks from common reporting, severity and configuration logic so that additional engines can be supported in the future.
+DBHealth is an open-source Python command-line tool for identifying database performance problems, operational risks and maintenance candidates. It checks PostgreSQL and Oracle, and separates database-specific checks from common reporting, severity and configuration logic so that further engines can follow.
 
 Each finding includes a severity, relevant measurements and suggested next steps. Use DBHealth for on-demand troubleshooting, scheduled assessments and integration with automation workflows.
 
@@ -14,11 +14,14 @@ DBHealth does not automatically perform maintenance or replace continuous monito
 
 ## Features
 
+For PostgreSQL, unless noted:
+
 - Slow-query detection with critical findings prioritized before the report limit.
 - Unused-index candidates based on observed scan counters, not automatic recommendations to drop indexes.
 - Statistics-based bloat estimates and optional fillfactor-adjusted measurements of a named table.
 - Primary and standby replication assessment, WAL backlog and detection of explicitly expected replicas that are not connected.
 - Replication slots that hold back WAL, including slots whose replica or subscriber is gone.
+- For Oracle: slow SQL, unused-index candidates, full tablespaces and a full recovery area, without views that need the Diagnostics Pack. See [Oracle checks](docs/oracle.md).
 - Configurable warning and critical thresholds; missing measurements are distinguished from healthy results.
 - Human-readable output and versioned JSON with execution context, severity and check coverage.
 - Read-only transactions, connection/statement/lock timeouts and query text excluded by default.
@@ -29,13 +32,15 @@ DBHealth does not automatically perform maintenance or replace continuous monito
 | Platform | Status |
 |---|---|
 | PostgreSQL 14+ | Implemented; CI tests PostgreSQL 14, 15, 16, 17 and 18 |
-| Oracle | Planned, not implemented |
+| Oracle | [Four checks](docs/oracle.md); CI tests Oracle AI Database 26ai Free. 19c and 21c are accepted but not tested |
 | MySQL | Planned, not implemented |
 | SQL Server | Planned, not implemented |
 
 Python 3.11 or later is required; CI tests Python 3.11, 3.12 and 3.13.
 
 ## What it checks
+
+This section and the setup below are about PostgreSQL. For Oracle, see [Oracle checks](docs/oracle.md).
 
 | Check | WARNING | CRITICAL |
 |---|---|---|
@@ -254,7 +259,16 @@ lag_warning_seconds = 30
 lag_warning_mb = 100
 lag_critical_seconds = 300
 lag_critical_mb = 1024
+
+# Oracle only
+tablespace_warning_pct = 85
+tablespace_critical_pct = 97
+recovery_warning_pct = 85
+recovery_critical_pct = 97
 ```
+
+The `query_*` and `index_*` settings apply to both databases, the `bloat_*` and
+`lag_*` settings to PostgreSQL only.
 
 Settings must be finite and nonnegative, with integer counts, percentages
 between 0 and 100, and warning thresholds no higher than their critical
@@ -316,7 +330,7 @@ Version 1 consumers must update their schema expectations.
 
 ## Testing and CI
 
-[GitHub Actions](https://github.com/LuisSFGH/DBHealth/actions/workflows/tests.yml) runs the PostgreSQL integration suite against PostgreSQL 14 to 18 on Python 3.13, and against PostgreSQL 16 on Python 3.11 and 3.12 as well, plus a dependency audit.
+[GitHub Actions](https://github.com/LuisSFGH/DBHealth/actions/workflows/tests.yml) runs the PostgreSQL integration suite against PostgreSQL 14 to 18 on Python 3.13, and against PostgreSQL 16 on Python 3.11 and 3.12 as well. The [Oracle tests](docs/oracle.md#run-the-tests) run against Oracle AI Database Free. A dependency audit covers both drivers.
 
 ### Run the tests locally
 
@@ -337,7 +351,8 @@ The following are directions for future development, not features available in t
 
 - Expand PostgreSQL checks for blocking sessions, long-running transactions, transaction ID wraparound and vacuum effectiveness.
 - Add historical index observations, multi-server assessments and optional reporting integrations.
-- Add database-specific engines for Oracle, MySQL and SQL Server while retaining shared finding and report models.
+- Expand Oracle checks, for example for Data Guard and blocking sessions, and test Oracle 19c.
+- Add database-specific engines for MySQL and SQL Server while retaining shared finding and report models.
 
 Additional database platforms and exporters may be considered after the core framework is validated.
 
