@@ -107,6 +107,15 @@ This grant lets the login read **the data in every table**, not only
 statistics. Without sufficient SELECT privileges or complete statistics, the applicable table estimates are skipped and the assessment is marked incomplete. Other checks still run,
 including `--exact`.
 
+If the login should have only `pg_monitor`, leave the estimate out, so that exit
+code 4 keeps its meaning in scheduled runs:
+
+```bash
+dbhealth check postgres --dsn service=lab --skip bloat
+```
+
+This also leaves out the TOAST estimate, which `pg_monitor` alone could provide.
+
 Two checks use extensions that ship with PostgreSQL:
 
 - `queries` needs `pg_stat_statements` in `shared_preload_libraries`, a restart,
@@ -152,6 +161,7 @@ variables apply.
 | `--lock-timeout SECONDS` | Longest time to wait for a lock (default 1) |
 | `--show-query-text` | Opt in to best-effort scrubbed SQL text; may still reveal sensitive information |
 | `--expected-replica NAME` | Expected primary-side application name; repeat to report missing replicas |
+| `--skip CHECK` | Leave out `queries`, `indexes`, `bloat`, `replication` or `slots` on purpose, without making the assessment incomplete; repeat for more |
 | `--json` | Print the findings as JSON |
 
 ## JSON reports
@@ -189,6 +199,7 @@ The following is an illustrative version 2 report, not live monitoring data. The
     "checks_completed": 5,
     "checks_partial": 0,
     "checks_skipped": 0,
+    "checks_excluded": 0,
     "critical": 0,
     "warning": 1,
     "info": 1,

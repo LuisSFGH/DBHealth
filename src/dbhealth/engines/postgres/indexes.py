@@ -9,18 +9,33 @@ from dbhealth.engines.postgres.runner import CheckSkipped
 
 # Primary key, unique and exclusion indexes enforce rules even when no query
 # reads them. Invalid indexes are a failed build, which is a different problem.
+#
+# pg_relation_size waits while another session holds, or queues for, an exclusive
+# lock on the index. Those indexes get the size from the last VACUUM or ANALYZE.
 UNUSED_INDEXES = """
-select format('%%I.%%I', s.schemaname, s.indexrelname) as index,
-       format('%%I.%%I', s.schemaname, s.relname) as table,
-       pg_relation_size(s.indexrelid) as size_bytes,
+with locked as materialized (
+  select relation from pg_locks
+  where locktype = 'relation' and mode = 'AccessExclusiveLock'
+    and database = (select oid from pg_database where datname = current_database())
+), unused as materialized (
+  select s.schemaname, s.indexrelname, s.relname,
+         case when s.indexrelid in (select relation from locked)
+           then c.relpages::bigint * current_setting('block_size')::int
+           else pg_relation_size(s.indexrelid) end as size_bytes
+  from pg_stat_user_indexes s
+  join pg_index i using (indexrelid)
+  join pg_class c on c.oid = s.indexrelid
+  where s.idx_scan = 0
+    and i.indisvalid
+    and not (i.indisprimary or i.indisunique or i.indisexclusion)
+)
+select format('%%I.%%I', schemaname, indexrelname) as index,
+       format('%%I.%%I', schemaname, relname) as table,
+       size_bytes,
        (select extract(epoch from now() - stats_reset)::float8 / 86400
         from pg_stat_database where datname = current_database()) as database_stats_days
-from pg_stat_user_indexes s
-join pg_index i using (indexrelid)
-where s.idx_scan = 0
-  and i.indisvalid
-  and not (i.indisprimary or i.indisunique or i.indisexclusion)
-  and pg_relation_size(s.indexrelid) > %(min_bytes)s
+from unused
+where size_bytes > %(min_bytes)s
 order by size_bytes desc, index
 """
 

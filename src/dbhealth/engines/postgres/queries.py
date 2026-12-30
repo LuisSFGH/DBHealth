@@ -22,14 +22,17 @@ where e.extname = 'pg_stat_statements'
 # Times are totals since the last reset, and the view does not say when a query
 # last ran, so one that was fixed long ago is still listed. The reset command
 # names one query in one database, for all users (0).
+#
+# This calls the function behind the view, which can leave the texts out. The view
+# reads the texts of all databases, and fails if one is not valid in this encoding.
 SLOW_QUERIES = sql.SQL("""
-select queryid::text as queryid, {query_text} as query, calls,
+select queryid::text as queryid, query, calls,
        mean_exec_time as mean_ms, total_exec_time as total_ms,
        (select stats_reset from {info}) as stats_reset,
        case when queryid is not null then
          format('SELECT %%I.pg_stat_statements_reset(0, %%s, %%s);', {schema}, dbid, queryid)
        end as reset_command
-from {statements}
+from {statements}({show_text})
 where dbid = (select oid from pg_database where datname = current_database())
   and calls >= %(min_calls)s
   and mean_exec_time > %(warning_ms)s
@@ -86,7 +89,7 @@ def check(conn: psycopg.Connection, thresholds: Thresholds, *,
         statements=sql.Identifier(extension["schema"], "pg_stat_statements"),
         info=sql.Identifier(extension["schema"], "pg_stat_statements_info"),
         schema=sql.Literal(extension["schema"]),
-        query_text=sql.SQL("query" if show_query_text else "NULL::text"),
+        show_text=sql.Literal(show_query_text),
     )
     try:
         rows = conn.execute(statement, {

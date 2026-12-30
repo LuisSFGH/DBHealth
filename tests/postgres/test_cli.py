@@ -191,3 +191,37 @@ def test_report_that_cannot_be_written_exits_3(primary_dsn, unbuffered):
                                 "PYTHONUNBUFFERED": unbuffered})
     assert r.returncode == 3
     assert "No space left" in r.stderr and len(r.stderr.strip().splitlines()) == 1
+
+
+def test_a_check_left_out_on_purpose_does_not_make_the_report_incomplete(bloated, monitor_dsn):
+    """pg_monitor alone cannot read the statistics that the bloat estimate needs."""
+    assert dbhealth("--dsn", monitor_dsn).exit_code == 4
+    r = dbhealth("--dsn", monitor_dsn, "--skip", "bloat", "--json")
+    report = json.loads(r.stdout)
+    assert r.exit_code == 0 and report["status"] == "HEALTHY", r.stdout
+    assert report["assessment_complete"] is True
+    assert report["checks"]["bloat"] == "excluded"
+    assert report["summary"]["checks_total"] == report["summary"]["checks_completed"] == 4
+    assert report["summary"]["checks_excluded"] == 1
+
+
+def test_text_report_names_the_checks_left_out(bloated, monitor_dsn):
+    r = dbhealth("--dsn", monitor_dsn, "--skip", "bloat", "--skip", "slots")
+    assert r.exit_code == 0
+    assert "Checks completed: 3/3. Left out: bloat, slots." in r.stdout
+
+
+def test_leaving_out_one_check_does_not_hide_that_another_failed(bare_dsn):
+    assert dbhealth("--dsn", bare_dsn, "--skip", "bloat").exit_code == 4
+
+
+@pytest.mark.parametrize("arguments,named", [
+    (["--skip", "nope"], "nope"),
+    (["--skip", "bloat", "--exact", "public.t"], "--exact"),
+    (["--skip", "queries", "--show-query-text"], "--show-query-text"),
+    (["--skip", "replication", "--expected-replica", "r"], "--expected-replica"),
+    ([part for name in cli.CHECKS for part in ("--skip", name)], "every check"),
+])
+def test_contradicting_skip_is_wrong_usage(arguments, named):
+    r = dbhealth(*arguments)
+    assert r.exit_code == 3 and named in r.stderr

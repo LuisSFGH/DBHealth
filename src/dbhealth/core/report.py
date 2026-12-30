@@ -12,6 +12,13 @@ _CHECK_WIDTH = 11
 _STATUS = {0: "HEALTHY", 1: "WARNING", 2: "CRITICAL", 4: "INCOMPLETE"}
 
 
+EXCLUDED = "excluded"  # coverage of a check that was left out on purpose
+
+
+def _requested(coverage: dict[str, str]) -> dict[str, str]:
+    return {name: value for name, value in coverage.items() if value != EXCLUDED}
+
+
 def render_text(findings: list[Finding], coverage: dict[str, str] | None = None) -> str:
     lines = []
     for finding in sort_findings(findings):
@@ -22,14 +29,18 @@ def render_text(findings: list[Finding], coverage: dict[str, str] | None = None)
             lines.append(" " * (_SEVERITY_WIDTH + 2) + finding.next_step)
     incomplete = any(x.severity == Severity.SKIPPED for x in findings)
     if coverage is not None:
-        incomplete |= any(value != "completed" for value in coverage.values())
+        incomplete |= any(value != "completed" for value in _requested(coverage).values())
     if incomplete:
         lines.append("Assessment incomplete: one or more checks could not fully run.")
     elif exit_code(findings) == 0:
         lines.append("No problems found." if not findings else "No problems found in the checks that ran.")
     if coverage is not None:
         completed = sum(value == "completed" for value in coverage.values())
-        lines.append(f"Checks completed: {completed}/{len(coverage)}.")
+        line = f"Checks completed: {completed}/{len(_requested(coverage))}."
+        excluded = [name for name, value in coverage.items() if value == EXCLUDED]
+        if excluded:
+            line += f" Left out: {', '.join(excluded)}."
+        lines.append(line)
     return "\n".join(lines)
 
 
@@ -38,7 +49,7 @@ def render_json(findings: list[Finding], *, context: dict | None = None,
     counts = Counter(x.severity for x in findings)
     coverage = coverage if coverage is not None else {}
     complete = not counts[Severity.SKIPPED] and all(
-        value == "completed" for value in coverage.values()
+        value == "completed" for value in _requested(coverage).values()
     )
     code = exit_code(findings)
     return json.dumps({
@@ -48,10 +59,11 @@ def render_json(findings: list[Finding], *, context: dict | None = None,
         "assessment_complete": complete,
         "checks": coverage,
         "summary": {
-            "checks_total": len(coverage),
+            "checks_total": len(_requested(coverage)),
             "checks_completed": sum(value == "completed" for value in coverage.values()),
             "checks_partial": sum(value == "partial" for value in coverage.values()),
             "checks_skipped": sum(value == "skipped" for value in coverage.values()),
+            "checks_excluded": sum(value == EXCLUDED for value in coverage.values()),
             "critical": counts[Severity.CRITICAL],
             "warning": counts[Severity.WARNING],
             "info": counts[Severity.INFO],
