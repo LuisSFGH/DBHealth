@@ -22,6 +22,10 @@ class Thresholds:
     lag_warning_mb: float = 100
     lag_critical_seconds: float = 300
     lag_critical_mb: float = 1024
+    tablespace_warning_pct: float = 85
+    tablespace_critical_pct: float = 97
+    recovery_warning_pct: float = 85
+    recovery_critical_pct: float = 97
 
 
 def load_thresholds(path: Path | None) -> Thresholds:
@@ -56,6 +60,8 @@ def load_thresholds(path: Path | None) -> Thresholds:
         ("bloat_warning_mb", "bloat_critical_mb"),
         ("lag_warning_seconds", "lag_critical_seconds"),
         ("lag_warning_mb", "lag_critical_mb"),
+        ("tablespace_warning_pct", "tablespace_critical_pct"),
+        ("recovery_warning_pct", "recovery_critical_pct"),
     ):
         if getattr(thresholds, warning) > getattr(thresholds, critical):
             raise ValueError(f"{warning} must not exceed {critical}")

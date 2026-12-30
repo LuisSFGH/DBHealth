@@ -15,7 +15,8 @@ import psycopg
 
 from dbhealth.core.findings import exit_code
 from dbhealth.core.report import EXCLUDED, printable, render_json, render_text
-from dbhealth.core.thresholds import load_thresholds
+from dbhealth.core.thresholds import Thresholds, load_thresholds
+from dbhealth.engines.oracle.checks import CHECKS as ORACLE_CHECKS
 from dbhealth.engines.postgres import bloat, indexes, queries, replication, slots
 from dbhealth.engines.postgres.connection import ReadOnlyConnection, UnsupportedServer, connect
 from dbhealth.engines.postgres.runner import Check, run_checks
@@ -115,12 +116,7 @@ def postgres(dsn: str, config: Path | None, exact: str | None, timeout: int,
             raise click.UsageError(f"{option} needs the check that --skip {name} leaves out")
     if set(skip) == set(CHECKS):
         raise click.UsageError("--skip leaves out every check")
-    try:
-        thresholds = load_thresholds(config)
-    except OSError as error:
-        _stop(f"cannot read {config}: {error.strerror}")
-    except ValueError as error:
-        _stop(str(error))
+    thresholds = _load_thresholds(config)
 
     checks = dict(CHECKS)
     if show_query_text:
@@ -161,6 +157,92 @@ def postgres(dsn: str, config: Path | None, exact: str | None, timeout: int,
     _print_report(render_json(findings, context=context, coverage=coverage)
                   if as_json else render_text(findings, coverage))
     sys.exit(exit_code(findings))
+
+
+@check.command()
+@click.option("--dsn", required=True, help="Where to connect, for example dbhost/FREEPDB1. "
+              "Use the pluggable database that holds the data.")
+@click.option("--user", required=True, help="Login name. The password comes from "
+              "DBHEALTH_ORACLE_PASSWORD, or is asked for.")
+@click.option("--config", type=click.Path(path_type=Path), metavar="FILE",
+              help="TOML file with thresholds.")
+@click.option("--timeout", type=click.IntRange(1, 86400), default=10, show_default=True,
+              metavar="SECONDS", help="Longest time one statement may run.")
+@click.option("--connect-timeout", type=click.IntRange(2, 86400), default=5,
+              show_default=True, metavar="SECONDS", help="Connection timeout.")
+@click.option("--skip", multiple=True, type=click.Choice(list(ORACLE_CHECKS)), metavar="CHECK",
+              help=f"Leave out a check ({', '.join(ORACLE_CHECKS)}) without making the "
+              "report incomplete; repeat for more.")
+@click.option("--json", "as_json", is_flag=True, help="Print JSON instead of text.")
+def oracle(dsn: str, user: str, config: Path | None, timeout: int, connect_timeout: int,
+           skip: tuple[str, ...], as_json: bool) -> None:
+    """Slow SQL, unused indexes, full tablespaces and recovery area."""
+    if set(skip) == set(ORACLE_CHECKS):
+        raise click.UsageError("--skip leaves out every check")
+    if "@" in dsn or "/" in user:
+        _stop("do not put a password in --dsn or --user; set DBHEALTH_ORACLE_PASSWORD instead")
+    thresholds = _load_thresholds(config)
+    try:
+        import oracledb
+
+        from dbhealth.engines.oracle import connection, runner
+        from dbhealth.engines.oracle.rows import fetch
+    except ImportError:
+        _stop('the Oracle driver is missing; run: pip install "dbhealth[oracle]"')
+    password = _oracle_password(user)
+
+    started = datetime.now(timezone.utc)
+    start_time = monotonic()
+    checks = {name: run for name, run in ORACLE_CHECKS.items() if name not in skip}
+    coverage = {name: EXCLUDED for name in ORACLE_CHECKS if name in skip}
+    try:
+        conn = connection.connect(dsn, user, password, timeout, connect_timeout)
+    except connection.UnsupportedServer as error:
+        _stop(str(error))
+    except oracledb.Error as error:
+        _stop(f"cannot connect: {error}")
+    with conn:
+        try:
+            [where] = fetch(conn, """
+                select sys_context('userenv', 'db_name') as database,
+                       sys_context('userenv', 'con_name') as container,
+                       sys_context('userenv', 'server_host') as host,
+                       sys_context('userenv', 'database_role') as server_role
+                from dual""")
+        except oracledb.Error:
+            where = {}
+        context = {
+            "engine": "oracle",
+            **where,
+            "server_version": conn.version,
+            "timestamp_utc": started.isoformat(),
+        }
+        findings = runner.run_checks(conn, thresholds, checks, coverage=coverage)
+        connection_lost = not conn.is_healthy()
+    if connection_lost:
+        _stop("the connection was lost during the checks")
+    context["execution_duration_ms"] = round((monotonic() - start_time) * 1000)
+    _print_report(render_json(findings, context=context, coverage=coverage)
+                  if as_json else render_text(findings, coverage))
+    sys.exit(exit_code(findings))
+
+
+def _oracle_password(user: str) -> str:
+    password = os.environ.get("DBHEALTH_ORACLE_PASSWORD")
+    if not password:
+        if not sys.stdin.isatty():
+            _stop("no password; set DBHEALTH_ORACLE_PASSWORD")
+        password = click.prompt(f"Password for {user}", hide_input=True, err=True)
+    return password
+
+
+def _load_thresholds(config: Path | None) -> Thresholds:
+    try:
+        return load_thresholds(config)
+    except OSError as error:
+        _stop(f"cannot read {config}: {error.strerror}")
+    except ValueError as error:
+        _stop(str(error))
 
 
 def _print_report(report: str) -> None:
