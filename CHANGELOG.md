@@ -1,8 +1,8 @@
 # Changelog
 
-Notable changes are documented here. Version 0.2.0 introduces intentional compatibility changes for automation consumers.
+Notable changes are documented here. Each version lists the changes that scripts and other consumers of its output need to know about under Compatibility.
 
-## Unreleased
+## 0.3.0 — 2026-12-29
 
 ### Added
 
@@ -21,6 +21,21 @@ Notable changes are documented here. Version 0.2.0 introduces intentional compat
 - Read-only mode, search path and timeouts now last for one transaction per check. Before, they stayed on the server connection and reached other applications behind a pooler in transaction mode, such as PgBouncer.
 - Bloat estimates count the alignment padding between columns. Tables with, for example, alternating boolean and bigint columns were reported as bloated right after loading.
 - Unexpected errors, interruptions and reports that cannot be written end with exit code 3. Before, they ended with 1, which reads as WARNING.
+- Tables with row-level security that applies to the login are reported as such. Before, the advice was to run ANALYZE, which does not help.
+- Line breaks and other control characters in names are shown as escapes in the text report, so a name cannot imitate a finding.
+- `index_min_stats_days` had no visible effect in the text report. Unused index candidates now say when the statistics are younger than that. They stay INFO.
+
+### Changed
+
+- CI tests PostgreSQL 14 to 18.
+
+### Compatibility
+
+- Exit codes can change without any change in the database: replication slots and TOAST storage can add WARNING or CRITICAL, and healthy tables no longer reported as bloated can remove them.
+- Bloat estimates are not comparable with those of earlier versions.
+- JSON reports stay at version 2, with a fifth check (`slots`) and new fields. A table can have two bloat findings with the same `object`; `storage` tells them apart.
+- `--exact` also reads the TOAST storage of the table and can take much longer.
+- Message texts changed. Scripts should use the JSON fields instead.
 
 ## 0.2.0 — 2026-12-29
 

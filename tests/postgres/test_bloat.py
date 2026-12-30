@@ -271,3 +271,23 @@ def test_large_toast_that_was_never_vacuumed_is_not_called_healthy(admin, primar
     [found] = found
     assert found.severity == SKIPPED and found.values["tables"] == 1
     assert "TOAST" in found.message and "VACUUM" in found.next_step
+
+
+def test_row_security_is_not_blamed_on_missing_statistics(admin, schema, monitor_dsn):
+    """PostgreSQL hides the statistics of these tables; ANALYZE does not help."""
+    create_bloated(admin, "orders")
+    create_bloated(admin, "private")
+    admin.execute("alter table private enable row level security")
+    admin.execute("grant select on orders, private to monitor")
+    bloated, hidden = check_as(monitor_dsn)
+    assert bloated.object == f"{schema}.orders"
+    assert hidden.severity == SKIPPED and hidden.values["tables"] == 1
+    assert "row-level security" in hidden.message
+    assert "ANALYZE" not in hidden.next_step and "--exact" in hidden.next_step
+    assert exact_as(monitor_dsn, f"{schema}.private")[0].severity == WARNING
+
+
+def test_row_security_that_does_not_apply_to_the_login_changes_nothing(admin, schema, primary_dsn):
+    create_bloated(admin, "private")
+    admin.execute("alter table private enable row level security")
+    assert [x.object for x in check_as(primary_dsn)] == [f"{schema}.private"]

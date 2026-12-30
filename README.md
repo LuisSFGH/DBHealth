@@ -104,7 +104,7 @@ GRANT pg_read_all_data TO dbhealth;  -- optional
 ```
 
 This grant lets the login read **the data in every table**, not only
-statistics. Without sufficient SELECT privileges or complete statistics, the applicable table estimates are skipped and the assessment is marked incomplete. Other checks still run,
+statistics. Tables with row-level security need the `BYPASSRLS` attribute as well, or `--exact`. Without sufficient SELECT privileges or complete statistics, the applicable table estimates are skipped and the assessment is marked incomplete. Other checks still run,
 including `--exact`.
 
 If the login should have only `pg_monitor`, leave the estimate out, so that exit
@@ -245,7 +245,7 @@ query_critical_ms = 5000
 query_min_calls = 10        # ignore statements called less often
 query_limit = 10            # maximum displayed queries; critical first (minimum 1)
 index_min_mb = 10
-index_min_stats_days = 30   # desired observation period; snapshot findings remain INFO
+index_min_stats_days = 30   # younger statistics are called too early to judge; findings remain INFO
 bloat_warning_pct = 30
 bloat_warning_mb = 100
 bloat_critical_pct = 60

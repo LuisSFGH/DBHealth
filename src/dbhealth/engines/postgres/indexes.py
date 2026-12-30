@@ -52,23 +52,31 @@ def check(conn: psycopg.Connection, thresholds: Thresholds) -> list[Finding]:
 
 def evaluate(row: dict, thresholds: Thresholds) -> Finding:
     days = row["database_stats_days"]
+    wanted = thresholds.index_min_stats_days
+    early = days is not None and days < wanted
+    next_step = (
+        "Do not drop based on this snapshot. An index may be new or individually reset; "
+        "collect its scan history and check every replica too."
+    )
+    if early:
+        next_step = f"Wait until the statistics cover {wanted} days. {next_step}"
     return Finding(
         engine="postgres",
         check="indexes",
         severity=severity_for(days, thresholds.index_min_stats_days),
         object=row["index"],
-        message=f"{row['index']}: unused index candidate (0 recorded scans; {_period(days)}), {format_size(row['size_bytes'])}",
+        message=(
+            f"{row['index']}: unused index candidate (0 recorded scans; {_period(days)}"
+            f"{', too early to judge' if early else ''}), {format_size(row['size_bytes'])}"
+        ),
         values={
             "table": row["table"],
             "size_bytes": row["size_bytes"],
             "database_stats_days": None if days is None else round(days, 1),
-            "minimum_observation_days": thresholds.index_min_stats_days,
+            "minimum_observation_days": wanted,
             "index_observation_days": None,
         },
-        next_step=(
-            "Do not drop based on this snapshot. An index may be new or individually reset; "
-            "collect its scan history and check every replica too."
-        ),
+        next_step=next_step,
     )
 
 

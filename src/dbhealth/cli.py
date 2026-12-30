@@ -14,7 +14,7 @@ import click
 import psycopg
 
 from dbhealth.core.findings import exit_code
-from dbhealth.core.report import EXCLUDED, render_json, render_text
+from dbhealth.core.report import EXCLUDED, printable, render_json, render_text
 from dbhealth.core.thresholds import load_thresholds
 from dbhealth.engines.postgres import bloat, indexes, queries, replication, slots
 from dbhealth.engines.postgres.connection import ReadOnlyConnection, UnsupportedServer, connect
@@ -193,5 +193,5 @@ def _stop_malformed() -> NoReturn:
 
 
 def _stop(message: str) -> NoReturn:
-    click.echo("Error: " + " ".join(message.split()), err=True)
+    click.echo("Error: " + printable(" ".join(message.split())), err=True)
     sys.exit(COULD_NOT_RUN)

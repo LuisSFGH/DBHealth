@@ -140,3 +140,12 @@ def test_a_lock_still_waited_for_does_not_hide_the_others(
         finally:
             reader.rollback()
             waiting.join(timeout=10)
+
+
+@pytest.mark.parametrize("days,early", [(3.0, True), (29.9, True), (30.0, False), (90.0, False), (None, False)])
+def test_says_when_the_statistics_are_younger_than_wanted(days, early):
+    row = {"index": "s.i", "table": "s.t", "size_bytes": 20_000_000, "database_stats_days": days}
+    found = evaluate(row, Thresholds(index_min_stats_days=30))
+    assert ("too early to judge" in found.message) is early
+    assert ("30 days" in found.next_step) is early
+    assert found.severity == INFO

@@ -19,14 +19,25 @@ def _requested(coverage: dict[str, str]) -> dict[str, str]:
     return {name: value for name, value in coverage.items() if value != EXCLUDED}
 
 
+def printable(text: str) -> str:
+    """Show line breaks, terminal codes and the like as escapes such as \\n.
+
+    Names in a database can contain them, and could imitate a line of the report.
+    """
+    return "".join(
+        c if c.isprintable() else c.encode("unicode_escape").decode("ascii")
+        for c in text
+    )
+
+
 def render_text(findings: list[Finding], coverage: dict[str, str] | None = None) -> str:
     lines = []
     for finding in sort_findings(findings):
         severity = finding.severity.value.ljust(_SEVERITY_WIDTH)
         check = finding.check.ljust(_CHECK_WIDTH)
-        lines.append(f"{severity}  {check}  {finding.message}")
+        lines.append(f"{severity}  {check}  {printable(finding.message)}")
         if finding.next_step:
-            lines.append(" " * (_SEVERITY_WIDTH + 2) + finding.next_step)
+            lines.append(" " * (_SEVERITY_WIDTH + 2) + printable(finding.next_step))
     incomplete = any(x.severity == Severity.SKIPPED for x in findings)
     if coverage is not None:
         incomplete |= any(value != "completed" for value in _requested(coverage).values())
