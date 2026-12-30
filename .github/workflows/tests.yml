@@ -40,7 +40,7 @@ jobs:
   oracle-tests:
     name: Oracle AI Database Free, Python 3.13
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30  # Oracle writes down index usage every 15 minutes
     services:
       oracle:
         image: gvenzl/oracle-free:slim-faststart

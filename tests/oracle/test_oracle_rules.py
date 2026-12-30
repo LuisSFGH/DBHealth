@@ -43,6 +43,12 @@ def test_every_view_of_a_check_is_in_its_grants(name):
     assert used == set(VIEWS[name])
 
 
+def test_the_manual_lists_exactly_the_grants_that_are_needed():
+    manual = Path(__file__).parents[2].joinpath("docs/oracle.md").read_text()
+    documented = re.findall(r"GRANT SELECT ON (\S+) TO dbhealth;", manual)
+    assert sorted(documented) == sorted({view for views in VIEWS.values() for view in views})
+
+
 def test_grants_quote_nothing_and_name_the_login():
     assert grants("recovery", "DBHEALTH") == "GRANT SELECT ON sys.v_$recovery_file_dest TO DBHEALTH;"
 

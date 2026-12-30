@@ -15,7 +15,7 @@ python -m pip install -e '.[dev]'
 python -m pytest
 ```
 
-The tests use `pg_config --bindir` to locate server binaries. Set `PG_BINDIR` when testing a specific installation. Never point the test fixtures at production databases.
+The tests use `pg_config --bindir` to locate server binaries. Set `PG_BINDIR` when testing a specific installation. The Oracle tests are skipped unless you [name a disposable database](docs/oracle.md#run-the-tests). Never point the test fixtures at production databases.
 
 ## Submit changes
 

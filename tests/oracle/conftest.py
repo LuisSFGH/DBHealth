@@ -5,6 +5,7 @@ database that matters.
 """
 
 import os
+import time
 
 import pytest
 from oracle_helpers import PASSWORD, execute
@@ -48,8 +49,21 @@ def admin(server):
         yield conn
 
 
+def _drop_user(admin, name):
+    import oracledb
+
+    for attempt in range(20):
+        try:
+            return execute(admin, f"drop user if exists {name} cascade")
+        except oracledb.DatabaseError as error:
+            # A session that was just closed can still count for a moment.
+            if "ORA-01940" not in str(error) or attempt == 19:
+                raise
+            time.sleep(0.5)
+
+
 def _user(admin, name, *privileges):
-    execute(admin, f"drop user if exists {name} cascade")
+    _drop_user(admin, name)
     execute(admin, f'create user {name} identified by "{PASSWORD}"')
     for privilege in ("create session", *privileges):
         execute(admin, f"grant {privilege} to {name}")
@@ -65,14 +79,14 @@ def monitor(admin):
     for view in sorted({view for views in VIEWS.values() for view in views}):
         execute(admin, f"grant select on {view} to {name}")
     yield name
-    execute(admin, f"drop user {name} cascade")
+    _drop_user(admin, name)
 
 
 @pytest.fixture
 def newcomer(admin):
     """A login without any of the grants."""
     yield _user(admin, "newcomer")
-    execute(admin, "drop user newcomer cascade")
+    _drop_user(admin, "newcomer")
 
 
 @pytest.fixture
@@ -84,4 +98,4 @@ def app(admin, dsn):
     with oracledb.connect(user="app", password=PASSWORD, dsn=dsn) as conn:
         conn.autocommit = True
         yield conn
-    execute(admin, "drop user app cascade")
+    _drop_user(admin, "app")

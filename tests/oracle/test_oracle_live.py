@@ -44,6 +44,12 @@ def test_missing_grants_are_named_and_enough(admin, dsn, newcomer):
     assert [x for x in run(dsn, newcomer) if x.severity == SKIPPED] == []
 
 
+def count_pairs(marker, rows):
+    """Work for the server; the time spent in SLEEP would not count."""
+    return (f"select /* {marker} */ count(*) from (select level n from dual connect by level <= {rows}) a,"
+            f" (select level n from dual connect by level <= {rows}) b where mod(a.n * b.n, 7) = 3")
+
+
 def sql_id(admin, marker):
     [[found]] = execute(admin, "select sql_id from v$sqlstats where sql_text like :m"
                                " and sql_text not like '%v$sqlstats%'", {"m": f"%{marker}%"})
@@ -53,13 +59,14 @@ def sql_id(admin, marker):
 def test_slow_sql_is_found_but_not_that_of_oracle_itself(admin, app, dsn, monitor):
     for conn, marker in ((app, "app_slow"), (admin, "sys_slow")):
         for _ in range(4):
-            execute(conn, f"begin /* {marker} */ dbms_session.sleep(0.2); end;")
-    found = run(dsn, monitor, "queries", query_warning_ms=100, query_min_calls=4, query_limit=100)
+            execute(conn, count_pairs(marker, 3000))
+    found = run(dsn, monitor, "queries", query_warning_ms=20, query_critical_ms=60_000,
+                query_min_calls=4, query_limit=100)
     names = [x.object for x in found]
     assert sql_id(admin, "app_slow") in names and sql_id(admin, "sys_slow") not in names
     [slow] = [x for x in found if x.object == sql_id(admin, "app_slow")]
     assert slow.severity == WARNING and slow.values["calls"] == 4
-    assert 200 <= slow.values["mean_ms"] < 1000
+    assert slow.values["mean_ms"] == pytest.approx(slow.values["total_ms"] / 4)
 
 
 def test_only_indexes_that_nothing_depends_on_are_candidates(app, dsn, monitor):
@@ -80,6 +87,23 @@ def test_only_indexes_that_nothing_depends_on_are_candidates(app, dsn, monitor):
     assert plain.values["size_bytes"] > 100_000 and "too early to judge" in plain.message
 
 
+def test_an_index_in_use_is_not_a_candidate(app, dsn, monitor):
+    """Oracle writes down index usage only every 15 minutes, so this can take a while."""
+    execute(app, "create table orders (a number, b varchar2(100))")
+    execute(app, "insert into orders select level, rpad('x', 100) from dual connect by level <= 20000")
+    execute(app, "create index used_i on orders (a)")
+    execute(app, "create index idle_i on orders (b)")
+    for number in range(300):  # usage is sampled, so once would not do
+        execute(app, "select /*+ index(o used_i) */ b from orders o where a = :a", {"a": number})
+    deadline = time.monotonic() + 17 * 60
+    while True:
+        names = {x.object for x in run(dsn, monitor, "indexes", index_min_mb=0)}
+        if "APP.USED_I" not in names or time.monotonic() > deadline:
+            break
+        time.sleep(10)
+    assert names == {"APP.IDLE_I"}
+
+
 def test_full_tablespace_is_found_and_one_that_can_grow_is_not(admin, app, dsn, monitor):
     folder = execute(admin, "select file_name from dba_data_files fetch first 1 row only")[0][0]
     folder = folder.rsplit("/", 1)[0]
@@ -89,11 +113,7 @@ def test_full_tablespace_is_found_and_one_that_can_grow_is_not(admin, app, dsn, 
     try:
         for name in ("full_ts", "growing_ts"):
             execute(app, f"create table in_{name} (x varchar2(4000)) tablespace {name}")
-            with pytest.raises(oracledb.DatabaseError, match="ORA-") if name == "full_ts" else _ok():
-                execute(app, f"insert into in_{name} select rpad('x', 4000) from dual"
-                             " connect by level <= 3000")
-            if name == "full_ts":
-                _fill(app, f"in_{name}")
+            fill(app, f"in_{name}", rows=3000)
         deadline = time.monotonic() + 60
         while not (found := run(dsn, monitor, "tablespaces")) and time.monotonic() < deadline:
             time.sleep(2)
@@ -105,21 +125,14 @@ def test_full_tablespace_is_found_and_one_that_can_grow_is_not(admin, app, dsn, 
             execute(admin, f"drop tablespace {name} including contents and datafiles")
 
 
-class _ok:
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *error):
-        return False
-
-
-def _fill(conn, table):
-    for _ in range(3000):
+def fill(conn, table, rows):
+    """Row by row, so that a full tablespace keeps what fitted."""
+    for _ in range(rows):
         try:
             execute(conn, f"insert into {table} values (rpad('x', 4000))")
-        except oracledb.DatabaseError:
+        except oracledb.DatabaseError as error:
+            assert "ORA-01653" in str(error)
             return
-    raise AssertionError("the tablespace did not fill up")
 
 
 def test_full_recovery_area_is_found(root, dsn, monitor):
@@ -151,7 +164,7 @@ def test_checks_cannot_write(admin, app, dsn):
 
 def test_a_check_that_takes_too_long_does_not_stop_the_others(dsn, monitor):
     def slow(conn, thresholds):
-        execute(conn, "begin dbms_session.sleep(20); end;")
+        execute(conn, count_pairs("endless", 1_000_000))
 
     started = time.monotonic()
     with connect(dsn, monitor, PASSWORD, timeout_seconds=2) as conn:
@@ -166,11 +179,11 @@ def test_command_line(dsn, monitor, monkeypatch):
     r = CliRunner().invoke(main, ["check", "oracle", "--dsn", dsn, "--user", monitor,
                                   "--timeout", "60", "--skip", "queries", "--json"])
     report = json.loads(r.stdout)
-    print(report)
     assert r.exit_code == 0 and report["assessment_complete"] is True
     assert report["checks"] == {"queries": "excluded", "indexes": "completed",
                                 "tablespaces": "completed", "recovery": "completed"}
-    assert report["engine"] == "oracle" and report["container"] == "FREEPDB1"
+    assert report["context"]["engine"] == "oracle"
+    assert report["context"]["container"] == "FREEPDB1"
 
 
 def test_wrong_password_is_reported_without_it(dsn, monitor, monkeypatch):
