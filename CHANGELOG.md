@@ -9,13 +9,21 @@ Notable changes are documented here. Each version lists the changes that scripts
 - `dbhealth check oracle`: slow SQL, unused index candidates, full tablespaces and a full recovery area. It is tested on Oracle AI Database 26ai Free and reads no view that needs the Diagnostics or Tuning Pack. Install it with the `oracle` extra; see `docs/oracle.md`.
 - Settings `tablespace_warning_pct`, `tablespace_critical_pct`, `recovery_warning_pct` and `recovery_critical_pct`, for Oracle only.
 
+### Fixed
+
+- Prioritize critical Oracle SQL before applying the configured query limit.
+- Preserve mixed-user and unknown-ownership SQL statistics, label aggregated database time and expose parallel execution metadata.
+- Mark unavailable or ambiguous recovery area measurements incomplete rather than healthy.
+- Quote the canonical Oracle session account in generated privilege recommendations.
+
 ### Changed
 
+- Clarify Oracle per-round-trip timeouts and single-instance RAC scope; include instance identity in JSON context.
 - The README lists what is monitored for each engine. PostgreSQL setup, options and notes moved to `docs/postgres.md`.
 
 ### Compatibility
 
-- Nothing changes for PostgreSQL. JSON reports from Oracle use the same version 2 format, with `oracle` as the engine and their own four checks.
+- Nothing changes for PostgreSQL. JSON reports from Oracle use the same version 2 format, with `oracle` as the engine and their own four checks. Oracle JSON adds cursor scope, parallel timing and instance context fields; missing recovery area visibility can now return exit code 4 (unless a higher-priority finding exists).
 
 ## 0.3.0 — 2026-12-29
 

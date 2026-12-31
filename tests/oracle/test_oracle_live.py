@@ -28,8 +28,15 @@ def run(dsn, user, *names, **thresholds):
         return run_checks(conn, Thresholds(**thresholds), checks)
 
 
+def assert_no_missing_grants(findings):
+    # A PDB may not expose a database-wide FRA record even with all grants.
+    for finding in findings:
+        if finding.severity == SKIPPED:
+            assert finding.check == "recovery" and "visibility" in finding.next_step
+
+
 def test_the_documented_login_can_run_every_check(dsn, monitor):
-    assert [x for x in run(dsn, monitor) if x.severity == SKIPPED] == []
+    assert_no_missing_grants(run(dsn, monitor))
 
 
 def test_missing_grants_are_named_and_enough(admin, dsn, newcomer):
@@ -41,7 +48,7 @@ def test_missing_grants_are_named_and_enough(admin, dsn, newcomer):
         for command in commands.split(";"):
             if command.strip():
                 execute(admin, command)
-    assert [x for x in run(dsn, newcomer) if x.severity == SKIPPED] == []
+    assert_no_missing_grants(run(dsn, newcomer))
 
 
 def count_pairs(marker, rows):
@@ -67,6 +74,17 @@ def test_slow_sql_is_found_but_not_that_of_oracle_itself(admin, app, dsn, monito
     [slow] = [x for x in found if x.object == sql_id(admin, "app_slow")]
     assert slow.severity == WARNING and slow.values["calls"] == 4
     assert slow.values["mean_ms"] == pytest.approx(slow.values["total_ms"] / 4)
+
+
+def test_sql_shared_by_app_and_system_is_not_hidden(admin, app, dsn, monitor):
+    statement = count_pairs("mixed_cursor_scope", 3000)
+    for conn in (app, admin):
+        for _ in range(2):
+            execute(conn, statement)
+    found = run(dsn, monitor, "queries", query_warning_ms=1, query_min_calls=2, query_limit=1000)
+    [shared] = [x for x in found if x.object == sql_id(admin, "mixed_cursor_scope")]
+    assert shared.values["cursor_scope"] == "mixed"
+    assert "aggregate statistics" in shared.message
 
 
 def test_only_indexes_that_nothing_depends_on_are_candidates(app, dsn, monitor):
@@ -141,7 +159,9 @@ def fill(conn, table, rows):
 
 def test_full_recovery_area_is_found(root, dsn, monitor):
     [none] = run(dsn, monitor, "recovery")
-    assert none.severity == INFO and "no recovery area" in none.message
+    assert none.severity in (INFO, SKIPPED)
+    if none.severity == SKIPPED:
+        assert "visibility" in none.next_step
     folder = execute(root, "select name from v$datafile fetch first 1 row only")[0][0]
     folder = folder.rsplit("/", 1)[0]
     before = {row[0] for row in execute(root, "select group# from v$log")}
@@ -175,7 +195,7 @@ def test_a_check_that_takes_too_long_does_not_stop_the_others(dsn, monitor):
         found = run_checks(conn, Thresholds(), {"slow": slow, "recovery": CHECKS["recovery"]})
     assert time.monotonic() - started < 15
     assert found[0].severity == SKIPPED and "--timeout" in found[0].next_step
-    assert found[1].check == "recovery" and found[1].severity == INFO
+    assert found[1].check == "recovery" and found[1].severity in (INFO, SKIPPED)
 
 
 def test_command_line(dsn, monitor, monkeypatch):
@@ -183,9 +203,14 @@ def test_command_line(dsn, monitor, monkeypatch):
     r = CliRunner().invoke(main, ["check", "oracle", "--dsn", dsn, "--user", monitor,
                                   "--timeout", "60", "--skip", "queries", "--json"])
     report = json.loads(r.stdout)
-    assert r.exit_code == 0 and report["assessment_complete"] is True
-    assert report["checks"] == {"queries": "excluded", "indexes": "completed",
-                                "tablespaces": "completed", "recovery": "completed"}
+    assert r.exit_code in (0, 4)
+    assert report["assessment_complete"] is (r.exit_code == 0)
+    assert report["checks"]["queries"] == "excluded"
+    assert report["checks"]["indexes"] == report["checks"]["tablespaces"] == "completed"
+    assert report["checks"]["recovery"] == ("completed" if r.exit_code == 0 else "partial")
+    assert report["context"]["monitoring_scope"] == "connected_instance"
+    assert report["context"]["instance_name"]
+    assert report["context"]["instance_id"]
     assert report["context"]["engine"] == "oracle"
     assert report["context"]["container"] == "FREEPDB1"
 

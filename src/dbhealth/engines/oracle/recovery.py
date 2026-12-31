@@ -9,7 +9,7 @@ VIEWS = ("sys.v_$recovery_file_dest",)
 
 AREA = """
 select name as location, space_limit as limit_bytes, space_used as used_bytes,
-       space_reclaimable as reclaimable_bytes
+       space_reclaimable as reclaimable_bytes, con_id
 from sys.v_$recovery_file_dest
 """
 
@@ -19,14 +19,35 @@ def check(conn, thresholds: Thresholds) -> list[Finding]:
 
 
 def evaluate(rows: list[dict], thresholds: Thresholds) -> list[Finding]:
-    rows = [row for row in rows if row["location"] and row["limit_bytes"]]
     if not rows:
-        return [Finding(
-            "oracle", "recovery", Severity.INFO, "",
-            "no recovery area is configured, or it cannot be seen from this container", {},
-            "If the database archives its redo logs elsewhere, watch the free space there.",
-        )]
-    return [found for row in rows if (found := _finding(row, thresholds))]
+        return [_unknown("Oracle returned no recovery area measurements")]
+    findings = []
+    for row in rows:
+        location, limit = row["location"], row["limit_bytes"]
+        used, reclaimable = row["used_bytes"], row["reclaimable_bytes"]
+        # Only a database-wide/root record with explicitly empty configuration
+        # establishes that the FRA is not configured. A PDB-only or absent record
+        # cannot establish this, and a zero quota with a location is ambiguous.
+        if (not location and limit == 0 and used == 0 and reclaimable == 0
+                and row["con_id"] in (0, 1)):
+            findings.append(Finding(
+                "oracle", "recovery", Severity.INFO, "",
+                "no recovery area is configured", {"con_id": row["con_id"]},
+                "If the database archives its redo logs elsewhere, watch the free space there.",
+            ))
+        elif (not location or limit is None or limit <= 0 or used is None
+              or reclaimable is None or used < 0 or reclaimable < 0 or reclaimable > used):
+            findings.append(_unknown("recovery area configuration or usage is unavailable"))
+        elif found := _finding(row, thresholds):
+            findings.append(found)
+    return findings
+
+
+def _unknown(message: str) -> Finding:
+    return Finding(
+        "oracle", "recovery", Severity.SKIPPED, "", message, {},
+        "Check recovery area configuration and visibility from the root container or database.",
+    )
 
 
 def _finding(row: dict, thresholds: Thresholds) -> Finding | None:
@@ -50,6 +71,7 @@ def _finding(row: dict, thresholds: Thresholds) -> Finding | None:
             "limit_bytes": row["limit_bytes"],
             "used_bytes": row["used_bytes"],
             "reclaimable_bytes": row["reclaimable_bytes"],
+            "con_id": row["con_id"],
         },
         next_step=(
             "Back up the archived logs so that they can be deleted, or raise "

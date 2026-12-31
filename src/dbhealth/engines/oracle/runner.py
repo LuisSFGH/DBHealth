@@ -9,6 +9,7 @@ from dbhealth.core.findings import Finding, Severity
 from dbhealth.core.thresholds import Thresholds
 from dbhealth.engines.oracle.checks import VIEWS, grants
 from dbhealth.engines.oracle.connection import read_only_transaction
+from dbhealth.engines.oracle.rows import fetch
 
 Check = Callable[[oracledb.Connection, Thresholds], list[Finding]]
 
@@ -45,7 +46,15 @@ def run_checks(
 def _advice(name: str, error: oracledb.Error, conn: oracledb.Connection) -> str:
     code = getattr(error.args[0], "full_code", "") if error.args else ""
     if code in NO_ACCESS and name in VIEWS:
-        return f"Connect as SYS to the same container and run: {grants(name, conn.username)}"
+        # The driver's login spelling may not be the actual database identifier.
+        try:
+            rows = fetch(conn, "select sys_context('userenv', 'session_user') as username from dual")
+            username = rows[0]["username"] if rows else None
+        except oracledb.Error:
+            username = None
+        if username:
+            return f"Connect as SYS to the same container and run: {grants(name, username)}"
+        return "Verify the monitoring account and grant SELECT on: " + ", ".join(VIEWS[name])
     if code in TIMED_OUT:
         return "Allow more time with --timeout SECONDS."
     return ""

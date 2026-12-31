@@ -49,21 +49,23 @@ def test_the_manual_lists_exactly_the_grants_that_are_needed():
     assert sorted(documented) == sorted({view for views in VIEWS.values() for view in views})
 
 
-def test_grants_quote_nothing_and_name_the_login():
-    assert grants("recovery", "DBHEALTH") == "GRANT SELECT ON sys.v_$recovery_file_dest TO DBHEALTH;"
+def test_grants_quote_and_name_the_login():
+    assert grants("recovery", "DBHEALTH") == 'GRANT SELECT ON sys.v_$recovery_file_dest TO "DBHEALTH";'
 
 
 @pytest.mark.parametrize("mean,severity", [(500, None), (501, WARNING), (5000, WARNING), (5001, CRITICAL)])
 def test_slow_query_limits(mean, severity):
     row = {"sql_id": "7ws837zynp1zv", "calls": 20, "mean_ms": mean, "total_ms": mean * 20,
-           "last_active": datetime(2026, 12, 30, 9, 15)}
+           "last_active": datetime(2026, 12, 30, 9, 15),
+           "px_servers_executions": 0, "cursor_scope": "application_observed"}
     found = queries.evaluate([row], Thresholds())
     assert [x.severity for x in found] == ([severity] if severity else [])
 
 
 def test_slow_query_says_when_it_last_ran():
     row = {"sql_id": "7ws837zynp1zv", "calls": 20, "mean_ms": 700, "total_ms": 14000,
-           "last_active": datetime(2026, 12, 30, 9, 15)}
+           "last_active": datetime(2026, 12, 30, 9, 15),
+           "px_servers_executions": 0, "cursor_scope": "application_observed"}
     [found] = queries.evaluate([row], Thresholds())
     assert found.engine == "oracle" and found.object == "7ws837zynp1zv"
     assert "20 executions" in found.message and "2026-12-30 09:15" in found.message
@@ -108,7 +110,7 @@ def test_tablespace_without_a_measurement_is_not_called_healthy():
 
 def area(used, reclaimable=0, limit=100 * GB):
     return {"location": "/fra", "limit_bytes": limit, "used_bytes": used * GB,
-            "reclaimable_bytes": reclaimable * GB}
+            "reclaimable_bytes": reclaimable * GB, "con_id": 0}
 
 
 @pytest.mark.parametrize("used,reclaimable,severity", [
@@ -119,7 +121,16 @@ def test_recovery_area_counts_only_space_oracle_cannot_reclaim(used, reclaimable
     assert [x.severity for x in found] == ([severity] if severity else [])
 
 
-@pytest.mark.parametrize("rows", [[], [area(0) | {"location": None}], [area(0, limit=0)]])
-def test_no_recovery_area_is_said(rows):
-    [found] = recovery.evaluate(rows, Thresholds())
+def test_confirmed_no_recovery_area_is_info():
+    [found] = recovery.evaluate([area(0, limit=0) | {"location": None}], Thresholds())
     assert found.severity == INFO and "no recovery area" in found.message
+
+
+@pytest.mark.parametrize("rows", [
+    [], [area(0) | {"location": None}], [area(0, limit=0)],
+    [area(0, limit=0) | {"location": None, "con_id": 3}],
+    [area(0) | {"used_bytes": None}], [area(1, reclaimable=2)],
+])
+def test_unknown_recovery_area_is_incomplete(rows):
+    [found] = recovery.evaluate(rows, Thresholds())
+    assert found.severity == SKIPPED

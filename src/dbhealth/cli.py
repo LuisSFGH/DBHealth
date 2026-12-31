@@ -167,9 +167,9 @@ def postgres(dsn: str, config: Path | None, exact: str | None, timeout: int,
 @click.option("--config", type=click.Path(path_type=Path), metavar="FILE",
               help="TOML file with thresholds.")
 @click.option("--timeout", type=click.IntRange(1, 86400), default=10, show_default=True,
-              metavar="SECONDS", help="Longest time one statement may run.")
+              metavar="SECONDS", help="Longest time for one database round trip.")
 @click.option("--connect-timeout", type=click.IntRange(2, 86400), default=5,
-              show_default=True, metavar="SECONDS", help="Connection timeout.")
+              show_default=True, metavar="SECONDS", help="TCP connection timeout per address.")
 @click.option("--skip", multiple=True, type=click.Choice(list(ORACLE_CHECKS)), metavar="CHECK",
               help=f"Leave out a check ({', '.join(ORACLE_CHECKS)}) without making the "
               "report incomplete; repeat for more.")
@@ -207,12 +207,17 @@ def oracle(dsn: str, user: str, config: Path | None, timeout: int, connect_timeo
                 select sys_context('userenv', 'db_name') as database,
                        sys_context('userenv', 'con_name') as container,
                        sys_context('userenv', 'server_host') as host,
+                       sys_context('userenv', 'instance_name') as instance_name,
+                       sys_context('userenv', 'instance') as instance_id,
                        sys_context('userenv', 'database_role') as server_role
                 from dual""")
         except oracledb.Error:
             where = {}
         context = {
             "engine": "oracle",
+            "instance_name": None,
+            "instance_id": None,
+            "monitoring_scope": "connected_instance",
             **where,
             "server_version": conn.version,
             "timestamp_utc": started.isoformat(),
