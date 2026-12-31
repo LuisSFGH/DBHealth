@@ -14,9 +14,10 @@ are accepted but not tested; older versions are refused.
 $ dbhealth check oracle --dsn dbhost/FREEPDB1 --user dbhealth
 CRITICAL  tablespaces  USERS: 98% of its 32.0 GB maximum used
           Add a data file or raise MAXSIZE, after checking that the disk has room. When it is full, statements that need more space fail.
-INFO      recovery     no recovery area is configured, or it cannot be seen from this container
-          If the database archives its redo logs elsewhere, watch the free space there.
-Checks completed: 4/4.
+SKIPPED   recovery     recovery area configuration or usage is unavailable
+          Check recovery area configuration and visibility from the root container or database.
+Assessment incomplete: one or more checks could not fully run.
+Checks completed: 3/4.
 ```
 
 ## Licensing
@@ -69,7 +70,9 @@ GRANT SELECT ON sys.v_$recovery_file_dest TO dbhealth;
 
 This gives no access to your tables. It does show the login SQL text, which can
 contain values, although DBHealth never reads the text. A check without its grants is
-listed as `SKIPPED`, with the commands that are missing.
+listed as `SKIPPED`, with suggested privileges for the canonical session user.
+Review the quoted account name and commands before executing them; DBHealth
+never executes a GRANT.
 
 ## Connect
 
@@ -82,8 +85,8 @@ see command lines. For an encrypted connection, use a `tcps://` address.
 | `--dsn TEXT` | Where to connect, for example `dbhost:1521/FREEPDB1` (required) |
 | `--user NAME` | Login name (required) |
 | `--config FILE` | TOML file with [thresholds](../README.md#thresholds) |
-| `--timeout SECONDS` | Longest time one statement may run (default 10) |
-| `--connect-timeout SECONDS` | Connection timeout (default 5, minimum 2) |
+| `--timeout SECONDS` | Maximum time for one database round trip (default 10); not a whole-statement deadline |
+| `--connect-timeout SECONDS` | TCP connection timeout per address (default 5, minimum 2) |
 | `--skip CHECK` | Leave out `queries`, `indexes`, `tablespaces` or `recovery` on purpose; repeat for more |
 | `--json` | Print the findings as JSON |
 
@@ -93,11 +96,24 @@ Exit codes and JSON reports work the same for every engine; see
 ## Good to know
 
 - **One container at a time.** The checks see the container they connect to. Run them
-  once for each pluggable database.
+  once for each pluggable database. SQL and index usage are instance-local
+  observations on RAC: a load-balanced service does not assess the whole cluster.
+  Connect to each instance explicitly if needed. JSON context includes
+  `instance_name`, `instance_id` and `monitoring_scope: connected_instance`;
+  shared storage metrics may repeat across instances.
 - **`queries` sees only what is in memory.** Statements leave it when Oracle needs the
   room or restarts. SQL that contains values instead of bind variables counts as many
-  different statements, each with few executions, and can be missed. SQL run by
-  Oracle's own accounts, including SYS and SYSTEM, is left out.
+  different statements, each with few executions, and can be missed. Critical
+  queries are prioritized before the result limit. SQL IDs with only currently
+  visible Oracle-maintained cursors are excluded. Mixed application/system and
+  unknown-ownership SQL IDs are retained and labeled; the aggregate measurements
+  cannot be attributed exclusively to application users. The JSON `cursor_scope`
+  is `mixed`, `application_observed` or `unknown`; even application-observed
+  cursors do not establish historical ownership of every execution.
+  `mean_ms` is database elapsed time per execution, not client wall-clock
+  latency. Parallel execution can accumulate coordinator and worker time;
+  the report includes `px_servers_executions`, `time_metric` and
+  `includes_parallel_worker_time`. Severity uses the measured database time.
 - **`indexes` is a starting point.** Oracle samples index use by default and writes it
   down every 15 minutes, so some use is missed. In a test on 26ai, 300 queries within
   a fraction of a second left no trace on 2 of 6 databases, while steady use was always
@@ -106,8 +122,14 @@ Exit codes and JSON reports work the same for every engine; see
 - **`tablespaces` does not see the disk.** A tablespace may be allowed to grow further
   than the disk has room for. Undo and temporary tablespaces are left out, because they
   reuse their space. So are those that are read-only or offline.
-- **`recovery` covers only the recovery area.** If redo logs are archived elsewhere,
-  watch that disk yourself.
+- **`recovery` covers only the recovery area.** A database-wide/root record with
+  explicitly empty configuration is INFO; absent, ambiguous or incomplete
+  measurements are SKIPPED. Run against a container with appropriate visibility.
+  Quota usage may include files from previous recovery-area locations. If redo
+  logs are archived elsewhere, monitor that storage separately.
+- **Timeouts:** Oracle's driver limits individual database round trips and TCP
+  connection attempts; a statement with several fetches or a multi-check run
+  can take longer. Use an external job deadline if a whole-run bound is needed.
 - **Not covered:** Data Guard, backups, blocking sessions and table bloat.
 
 ## Run the tests

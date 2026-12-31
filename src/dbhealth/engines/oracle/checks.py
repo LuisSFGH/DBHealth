@@ -13,4 +13,6 @@ VIEWS = {name: module.VIEWS for name, module in _MODULES.items()}
 
 
 def grants(check: str, login: str) -> str:
-    return " ".join(f"GRANT SELECT ON {view} TO {login};" for view in VIEWS[check])
+    """Generate SQL for the canonical SESSION_USER, preserving identifier case."""
+    quoted = '"' + login.replace('"', '""') + '"'
+    return " ".join(f"GRANT SELECT ON {view} TO {quoted};" for view in VIEWS[check])

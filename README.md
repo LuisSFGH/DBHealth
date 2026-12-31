@@ -77,7 +77,7 @@ A check that cannot run is listed as `SKIPPED` with the reason, and the others s
 
 ## Safety
 
-- Checks run in read-only transactions with time limits, using a dedicated login with few privileges.
+- Checks run in read-only transactions with time limits, using a dedicated login with few privileges. PostgreSQL uses statement timeouts; Oracle uses per-round-trip timeouts. Neither is a whole-assessment deadline.
 - They still use database resources. `--exact` for PostgreSQL reads a whole table.
 - Query text is left out of reports. `--show-query-text` for PostgreSQL adds it with best-effort scrubbing, which is not a security guarantee.
 - Reports contain server names, object names and query IDs. Do not publish them.
