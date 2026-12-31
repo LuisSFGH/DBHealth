@@ -77,12 +77,27 @@ def test_slow_sql_is_found_but_not_that_of_oracle_itself(admin, app, dsn, monito
 
 
 def test_sql_shared_by_app_and_system_is_not_hidden(admin, app, dsn, monitor):
-    statement = count_pairs("mixed_cursor_scope", 3000)
-    for conn in (app, admin):
+    # A SQL ID identifies text, not a child cursor. Oracle can reuse a child
+    # across schemas, so merely executing the same text as two users does not
+    # guarantee two distinct parsing_schema_name values in V$SQL.
+    # Force different optimizer environments AND bind data types while keeping
+    # the SQL text identical. Use the disposable app session for the change.
+    [[admin_mode]] = execute(admin, "select value from v$parameter where name = 'optimizer_mode'")
+    app_mode = "first_rows_1" if admin_mode.upper() != "FIRST_ROWS_1" else "all_rows"
+    execute(app, f"alter session set optimizer_mode = {app_mode}")
+    statement = count_pairs("mixed_cursor_scope", 3000).removesuffix("= 3") + "= :remainder"
+    for conn, value in ((admin, 3), (app, "3")):
         for _ in range(2):
-            execute(conn, statement)
+            execute(conn, statement, {"remainder": value})
+    target = sql_id(admin, "mixed_cursor_scope")
+    cursors = execute(admin, """
+        select distinct parsing_schema_name
+        from v$sql where sql_id = :id
+    """, {"id": target})
+    schemas = {row[0] for row in cursors}
+    assert {"APP", "SYS"} <= schemas, f"mixed-cursor fixture not established: {schemas}"
     found = run(dsn, monitor, "queries", query_warning_ms=1, query_min_calls=2, query_limit=1000)
-    [shared] = [x for x in found if x.object == sql_id(admin, "mixed_cursor_scope")]
+    [shared] = [x for x in found if x.object == target]
     assert shared.values["cursor_scope"] == "mixed"
     assert "aggregate statistics" in shared.message
 
