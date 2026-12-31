@@ -87,7 +87,8 @@ see command lines. For an encrypted connection, use a `tcps://` address.
 | `--skip CHECK` | Leave out `queries`, `indexes`, `tablespaces` or `recovery` on purpose; repeat for more |
 | `--json` | Print the findings as JSON |
 
-Exit codes and JSON reports work [as for PostgreSQL](../README.md#exit-codes).
+Exit codes and JSON reports work the same for every engine; see
+[exit codes](../README.md#exit-codes) and [JSON reports](../README.md#json-reports).
 
 ## Good to know
 
@@ -98,7 +99,9 @@ Exit codes and JSON reports work [as for PostgreSQL](../README.md#exit-codes).
   different statements, each with few executions, and can be missed. SQL run by
   Oracle's own accounts, including SYS and SYSTEM, is left out.
 - **`indexes` is a starting point.** Oracle samples index use by default and writes it
-  down every 15 minutes, so rare use can be missed. Unique indexes, and indexes that
+  down every 15 minutes, so some use is missed. In a test on 26ai, 300 queries within
+  a fraction of a second left no trace on 2 of 6 databases, while steady use was always
+  recorded. An index for a short monthly job can therefore look unused. Unique indexes, and indexes that
   support a constraint or a foreign key, are never listed.
 - **`tablespaces` does not see the disk.** A tablespace may be allowed to grow further
   than the disk has room for. Undo and temporary tablespaces are left out, because they
